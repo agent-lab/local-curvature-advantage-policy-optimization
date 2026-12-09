@@ -31,6 +31,7 @@ export const site = {
   links: [
     { label: 'Paper', note: 'PDF', href: 'https://arxiv.org/pdf/2612.04462', icon: 'paper', primary: true },
     { label: 'arXiv', note: '2612.04462', href: 'https://arxiv.org/abs/2612.04462', icon: 'external', title: 'The preprint on arXiv' },
+    { label: 'Markdown', href: 'static/paper/local-curvature-advantage-policy-optimization.md', icon: 'markdown', title: 'A plain-Markdown rendering of the paper, generated from its LaTeX source' },
     { label: 'BibTeX', href: '#bibtex', icon: 'quote' },
   ] as { label: string; note?: string; href: string | null; icon?: string; primary?: boolean; title?: string }[],
   code: 'https://github.com/agent-lab/local-curvature-advantage-policy-optimization',
