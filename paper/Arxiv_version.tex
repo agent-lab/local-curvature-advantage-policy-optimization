@@ -1,0 +1,3496 @@
+\documentclass{article}
+\usepackage{preprint,times}
+
+\input{math_commands.tex}
+\providecommand{d}{\boldsymbol{d}}
+\providecommand{\mP}{\boldsymbol{P}}
+
+\newcommand{\seedstd}[1]{$_{\pm #1}$}
+
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{graphicx}
+\usepackage{amsthm}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{titletoc}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage[capitalize,nameinlink,noabbrev]{cleveref}
+\usepackage{paralist, tabularx}
+
+\usepackage{mathtools}
+
+\crefname{appendix}{Appendix}{Appendices}
+\Crefname{appendix}{Appendix}{Appendices}
+
+\usepackage{xcolor}
+\definecolor{darkblue}{rgb}{0.0,0.0,0.7}
+\definecolor{darkred}{rgb}{0.4,0,0.3}
+\hypersetup{
+    colorlinks=true,
+    linkcolor=darkred,
+    citecolor=darkblue,
+    filecolor=darkblue,
+    urlcolor=darkblue
+}
+\crefformat{equation}{#2Equation~(#1)#3}
+
+\usepackage{array}
+\newcolumntype{P}[1]{>{\centering\arraybackslash}p{#1}}
+\usepackage{longtable}
+
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{assumption}{Assumption}
+\newtheorem{example}{Example}
+
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+
+\usepackage{xcolor}
+\usepackage{xspace}
+\newcommand{\method}{\textsc{Local}\xspace}
+
+\usepackage[most]{tcolorbox}
+
+\newtcbtheorem[auto counter]{examplebox}{Example}{
+    enhanced,
+    breakable,
+    theorem style=break,
+    theorem hanging indent=auto,
+    separator sign={\enspace---\enspace},
+    description delimiters none,
+    terminator sign none,
+    colback=violet!3!white,
+    colframe=black!25,
+    coltitle=black,
+    boxrule=0.45pt,
+    borderline west={1.8pt}{0pt}{violet!60!black},
+    arc=1mm,
+    outer arc=1mm,
+    fonttitle=\bfseries,
+    fontupper=\small,
+    left=3mm,
+    right=3mm,
+    top=2.2mm,
+    bottom=2.2mm,
+    before skip=8pt,
+    after skip=8pt
+}{ex}
+
+\title{\method: Local-Curvature Advantage Logit Regression for Scalable Policy Optimization}
+
+\author{Yingxiao Huo$^{1}$, Yihe Zhou$^{1*}$, Adrian Mircea Nenu$^{1*}$, Wendelin B\"ohmer$^{2}$, Mingfei Sun$^{1}$ \\
+$^{1}$University of Manchester, United Kingdom \quad $^{2}$Delft University of Technology, Netherlands \\
+\texttt{\{yingxiao.huo,yihe.zhou,adrian.nenu\}@postgrad.manchester.ac.uk} \\
+\texttt{mingfei.sun@manchester.ac.uk}, \texttt{j.w.bohmer@tudelft.nl}
+}
+
+\begin{document}
+
+\maketitle
+{\renewcommand{\thefootnote}{*}\footnotetext{Equal contribution.}}
+
+\begin{abstract}
+
+Policy optimization should account for how parameter updates change the policy distribution rather than their magnitude in parameter space. Natural policy gradient (NPG) and policy mirror descent (PMD) achieve this through parameter-space and state-wise curvature, respectively, and yield the same Boltzmann policy update for tabular softmax policies. This update determines the target logits only up to a state-dependent offset (SDO), since adding a common constant to all logits leaves the policy unchanged. While therefore negligible in the tabular setting, we show that the SDO becomes consequential under function approximation: fixing it during target fitting
+alters the curvature beyond the local Fisher geometry.
+We introduce \method (\emph{\textbf{Lo}cal-\textbf{C}urvature \textbf{A}dvantage \textbf{L}ogit Regression}), which analytically profiles out the SDO and regresses only the policy-relevant relative logit changes. We show that the resulting objective preserves the local Fisher curvature in logit space and that its local linearization recovers NPG.
+We further derive a first-order implementation and a Top-$K$ approximation that makes the method practical for very large action spaces.
+\method outperforms strong baselines on Atari and Procgen and performs comparably to PPO and GRPO in LLM post-training with RLHF and RLVR, showing that properly handling this seemingly redundant degree of freedom is important for policy learning with function approximation.
+
+\end{abstract}
+
+\section{Introduction}
+Reinforcement learning (RL) provides a general framework for sequential decision making, with applications ranging from visual control~\citep{DBLP:journals/nature/MnihKSRVBGRFOPB15} to post-training large language models through reinforcement learning from human feedback \citep[RLHF]{DBLP:journals/corr/abs-2204-05862} and reinforcement learning with verifiable rewards \citep[RLVR]{shao2024deepseekmathpushinglimitsmathematical}.
+A central challenge, however, is that the magnitude of a parameter update does not directly characterize the resulting change in the policy distribution. This has motivated curvature-aware policy optimization methods, which measure updates according to their effect on the policy rather than solely in parameter space \citep{pmlr-v37-schulman15,DBLP:journals/corr/SchulmanWDRK17,wu2017scalable}.
+Natural Policy Gradient ~\citep[NPG]{DBLP:conf/nips/Kakade01} and Policy Mirror Descent \citep[PMD]{pmlr-v97-geist19a} provide two closely related views of such curvature-aware optimization.
+NPG aggregates the local curvature of the policy distribution over the state-action distribution induced by the current policy, yielding a parameter-space Fisher information matrix.
+PMD instead performs policy improvement directly in distribution space: at each state, it constructs an improved policy by solving a KL-regularized optimization problem, thereby incorporating the local curvature of the policy distribution into the update~\citep{JMLR:v23:22-0056Xiao2022,DBLP:conf/nips/AlfanoYR23}. Although these approaches operate at different levels, they coincide in an important special case. For tabular softmax policies with negative-entropy mirror maps, both NPG and PMD induce the same Boltzmann policy update \citep{DBLP:journals/jmlr/AgarwalKLM21,JMLR:v23:22-0056Xiao2022}.
+
+This equivalence reveals a subtle ambiguity that is largely irrelevant in the tabular setting but becomes important under function approximation. In logit space, the tabular update can be represented by adding a scaled advantage to the current logits.
+Following AMPO \citep{DBLP:conf/nips/AlfanoYR23}, we use this representation to fit the policy logits directly.
+However, the corresponding target logits are not unique: adding the same constant to all action logits at a given state leaves the softmax policy unchanged because the common factor cancels during normalization.
+Hence, for every state, the target logits are defined only up to an arbitrary state-dependent offset (SDO). Existing analyses typically treat this offset as negligible because it has no effect on the resulting tabular policy~\citep{DBLP:journals/jmlr/AgarwalKLM21, DBLP:conf/nips/AlfanoYR23}.
+However, under function approximation, this apparently redundant degree of freedom is no longer innocuous.
+A neural policy cannot generally match all tabular targets exactly, and the choice of SDO changes the regression problem used to fit the policy.
+In particular, fixing the SDO, for example implicitly setting it to zero, forces the optimizer to match not only the relative logit differences that determine the policy, but also a common logit offset that has no effect on the policy distribution itself.
+We show that this introduces an additional curvature component into the fitting objective. As a result, the curvature of the regression problem no longer coincides with the local Fisher curvature underlying the corresponding PMD update.
+
+This observation motivates a simple principle: when fitting a curvature-aware policy target, nuisance directions that do not affect the policy should be removed rather than arbitrarily fixed.
+Based on this principle, we introduce \method (\emph{\textbf{Lo}cal-\textbf{C}urvature \textbf{A}dvantage \textbf{L}ogit Regression}), a logit-regression formulation that analytically optimizes the SDO for every state during policy fitting.
+The optimal offset removes the common component of the logit update by centering it under the old policy, so that the regression loss depends only on policy-relevant relative logit changes. We show that the resulting objective preserves the local Fisher curvature of the categorical policy in logit space. Moreover, when the neural policy is locally linearized around the current parameters, the resulting update recovers NPG. Thus, \method provides a direct bridge between state-wise PMD and parameter-space NPG without explicitly constructing or inverting a parameter-space Fisher matrix. We further derive an average-regret bound
+and show that the optimal SDO minimizes this bound over offset choices for fixed realized logit updates.
+
+\method is optimized with standard minibatch first-order updates, recomputing the optimal SDO from the current logits at each step.
+For large action spaces, where exact SDO computation requires storing full old-policy logits or probabilities, we introduce a Top-$K$ approximation using only the most probable actions.
+Our analysis shows that Top-$K$ affects only the fitting-error term in this bound, with the additional error controlled by the omitted old-policy mass and the normalized logit-displacement range.
+We evaluate~\method on Atari~\citep{Bellemare_2013}, Procgen \citep{cobbe2020leveragingproceduralgenerationbenchmark}, and LLM post-training with RLHF for helpful and harmless dialogue and RLVR for mathematical reasoning.
+\method outperforms strong baselines on Atari and Procgen and performs comparably to PPO and GRPO in LLM post-training, and ablations in both domains show the practical importance of optimizing the SDO.
+
+Our contributions are as follows.
+\begin{compactitem}
+\item We introduce \method, which analytically profiles out the SDO, and show that the resulting logit-regression objective preserves the local Fisher curvature of the policy. We further establish that the optimal SDO minimizes the regret upper bound over offset choices for fixed realized logit updates, and that \method attains the smallest regret guarantee among SDO training rules.
+\item We develop a practical minibatch implementation, together with a Top-$K$ approximation that substantially reduces the storage cost for large action spaces. We show that Top-$K$ affects only the fitting-error term in the regret bound, with its contribution controlled by the omitted old-policy mass.
+\item We show that \method outperforms strong baselines on Atari and Procgen and performs comparably to PPO and GRPO in RLHF and RLVR, and that ablations in both domains confirm the importance of optimizing the SDO.
+\end{compactitem}
+
+\section{Preliminaries}
+We consider a discounted Markov decision process  with bounded rewards $M=(\mathcal S,\mathcal A,P,r,\gamma,\rho_0)$.
+Let $J(\pi)$ denote the unnormalized discounted return from the initial distribution $\rho_0$, $A^\pi(s,a)=Q^\pi(s,a)-V^\pi(s)$ the advantage, and $d_{\rho_0}^{\pi}$ the normalized discounted state-visitation distribution. Full definitions are given in \cref{app:mdp_setup}.
+For discrete actions, we use the softmax policy $\pi(a| s)=\frac{\exp(z^s(a))}{\sum_{b\in\mathcal A}\exp(z^s(b))}$, with logit vector $\vz^s\in\mathbb R^{|\mathcal A|}$ and probability vector $\vpi^s=(\pi(a| s))_{a\in\mathcal A}$.
+For a differentiable policy $\pi_\vtheta$, policy gradient (PG) \citep{NIPS1999_464d828b} follows $\nabla_\vtheta J(\pi_\vtheta)$ in the Euclidean geometry of parameter space $\nabla_\vtheta J(\pi_\vtheta)
+=\frac{1}{1-\gamma}\mathbb E_{s\sim d_{\rho_0}^{\pi_\vtheta},\,a\sim\pi_\vtheta(\cdot|s)}
+\left[A^{\pi_\vtheta}(s,a)\nabla_\vtheta\log\pi_\vtheta(a|s)\right].$
+NPG instead accounts for how parameter changes affect the policy distribution, using the direction $\mF_\vtheta^\dagger\nabla_\vtheta J(\pi_\vtheta)$ \citep{DBLP:conf/nips/Kakade01}, where
+$\mF_\vtheta
+=\mathbb E_{s\sim d_{\rho_0}^{\pi_\vtheta},\,a\sim\pi_\vtheta(\cdot|s)}
+\left[\nabla_\vtheta\log\pi_\vtheta(a| s)\nabla_\vtheta\log\pi_\vtheta(a|s)^\top\right]$ is the parameter-space Fisher and $\dagger$ denotes the Moore-Penrose pseudoinverse.
+For tabular softmax policies, NPG induces the same update as the state-wise PMD~\citep{JMLR:v23:22-0056Xiao2022,DBLP:conf/nips/AlfanoYR23}:
+
+\begin{definition}[State-wise policy mirror descent]
+\label{def:per_state_kl_policy_improvement}
+For a step size $\eta>0$, define
+\begin{equation}
+\vq^\star(\cdot| s)
+=
+\arg\max_{\vq\in\Delta(\mathcal A)}
+\bigg\{
+\left\langle\vq,A^\pi(s,\cdot)\right\rangle
+-
+\frac{1}{\eta}
+D_{\mathrm{KL}}\left(\vq\,\Vert\,\vpi^s\right)
+\bigg\}.
+\label{eq:psnpg_opt_problem}
+\end{equation}
+\end{definition}
+
+For a softmax policy, the following lemma yields the update rule.
+\begin{lemma}[State-wise update in softmax logit coordinates \citep{JMLR:v23:22-0056Xiao2022, DBLP:journals/jmlr/AgarwalKLM21, DBLP:conf/nips/AlfanoYR23}]
+For a fixed state $s$, let $\vq^{\star}(\cdot | s)$ be the solution of \cref{eq:psnpg_opt_problem}. For any softmax logit vector $\vz^{s,\star}$ representing $\vq^{\star}(\cdot | s)$, there exists $c(s)\in\mathbb R$ such that
+\begin{equation}
+    \vz^{s,\star}
+    =
+    \vz^s+\eta A^\pi(s,\cdot)+c(s)\vone,
+    \qquad
+  \vq^\star(\cdot| s)
+=
+\frac{\exp\!\left(\vz^{s,\star}\right)}
+{\sum_{b\in\gA}\exp\!\left(z^{s,\star}(b)\right)}.
+\end{equation}
+We call $c(s)$ a \emph{state-dependent offset} (SDO), where $\vone\in\mathbb R^{|\mathcal A|}$ is the all-ones vector. Because $c(s)\vone$ adds the same scalar to every action logit at state $s$, it is canceled by softmax normalization and therefore does not change $\vq^\star(\cdot| s)$.
+\label{lem:policy_induced_advantage_direction}
+\end{lemma}
+
+\section{\method: Local-Curvature Advantage Logit Regression}
+\label{sec:pi-PG}
+
+\subsection{Profiling the State-Dependent Offset}
+State-wise policy mirror descent fixes a unique target policy but
+not a unique set of target logits. At update $k$, let $\pi_k$ have logits $\vz_k$, and write $d_k\coloneq d_{\rho_0}^{\pi_k}$. By \cref{lem:policy_induced_advantage_direction}, all logits representing
+$\vq_k^\star(\cdot| s)$ form the equivalence class
+$\mathcal T_k(s)
+=
+\left\{
+\vz_k^s+\eta A^{\pi_k}(s,\cdot)+c(s)\vone
+:
+c(s)\in\mathbb R
+\right\},$
+where $c(s)$ is a scalar function and $\vone$ is the all-ones vector.
+Every member of $\mathcal T_k(s)$ represents the same target policy.  Let $\mathcal Z$ denote a restricted class of functions $\vz:\mathcal S\to\mathbb R^{|\mathcal A|}$.
+The joint fitting problem over $\vz\in\mathcal Z$ is
+\begin{align}
+\min_{\vz\in\mathcal Z}\min_{c:\mathcal S\to\mathbb R}
+\frac{1}{2}\mathbb E_{s\sim d_k}\mathbb E_{a\sim\pi_k(\cdot| s)}\left[\big(z^s(a)-z_k^s(a)-\eta A^{\pi_k}(s,a)-c(s)\big)^2\right].
+\label{eq:policy_shift_ls_with_c}
+\end{align}
+We seek to find the optimal $c$ as given below.
+\begin{proposition}[Optimal state-dependent offset]
+\label{prop:optimal_policy_induced_shift}
+Fix a state $s$ and a policy $\pi_k(\cdot| s)$. For a fixed candidate logit
+function $\vz\in\mathcal Z$, the unique minimizer in \cref{eq:policy_shift_ls_with_c} is
+\begin{align}
+\label{eq:optimal_policy_shift}
+c_\vz^\star(s)
+=
+\mathbb E_{a\sim\pi_k(\cdot| s)}
+\left[
+z^s(a)
+-
+z_k^s(a)
+-
+\eta A^{\pi_k}(s,a)
+\right]
+=
+\mathbb E_{a\sim\pi_k(\cdot| s)}
+\left[
+z^s(a)
+-
+z_k^s(a)
+\right].
+\end{align}
+\end{proposition}
+
+The proof is provided in \cref{proof:prop:optimal_policy_induced_shift}.
+
+Therefore, profiling out the state-dependent offset yields the following objective
+\begin{align}
+\label{eq:logits_displacement_surrogate}
+\boxed{
+\mathcal L_k(\vz)
+=
+\frac{1}{2}
+\mathbb E_{s\sim d_k}
+\mathbb E_{a\sim\pi_k(\cdot| s)}
+\left[
+\big(
+z^s(a)
+-
+z_k^s(a)
+-
+c_\vz^\star(s)
+-
+\eta A^{\pi_k}(s,a)
+\big)^2
+\right]
+}\,,
+\quad
+\vz\in\mathcal Z.
+\end{align}
+
+\subsection{Role of the Optimal Offset: A Local Geometry View}
+
+The choice of the SDO does not affect an exactly
+represented softmax policy, but it affects the objective used to fit a
+restricted logit function class. To make this distinction explicit, define
+the state-wise logit residual as
+$\vr_k^s(\vz)
+=
+\left(
+r_k^s(a;\vz)
+\right)_{a\in\mathcal A}
+=
+\vz^s
+-
+\vz_k^s
+-
+\eta A^{\pi_k}(s,\cdot).$
+We compare the optimal offset
+$c_\vz(s)=c_\vz^\star(s)$ with the zero offset $c_\vz(s)=0$ and uniform
+centering
+$c_\vz(s)=|\mathcal A|^{-1}
+\sum_{b\in\mathcal A}r_k^s(b;\vz)$
+in the least-squares problem in \cref{eq:policy_shift_ls_with_c}:
+\begin{align}
+\min_{\vz\in\mathcal Z}\;
+\frac{1}{2}
+\mathbb E_{s\sim d_k}
+\mathbb E_{a\sim\pi_k(\cdot| s)}
+\left[
+\left(
+r_k^s(a;\vz)-c_\vz(s)
+\right)^2
+\right],
+\quad
+c_\vz(s)\in
+\big\{
+c_\vz^\star(s),\,
+0,\,
+\frac{1}{|\mathcal A|}
+\sum_{b\in\mathcal A}
+r_k^s(b;\vz)
+\big\}.
+\label{eq:shift_objective_comparison}
+\end{align}
+
+\begin{proposition}[Offset-induced residual geometries]
+\label{prop:shift_induced_local_geometry}
+For every state $s$, let $\mF_s \coloneq \mathbb E_{a\sim\pi_k(\cdot| s)}\left[\nabla_{\vz_k^s}\log\pi_k(a| s)\nabla_{\vz_k^s}\log\pi_k(a| s)^\top\right]=\operatorname{diag}(\vpi_k^s)-\vpi_k^s{\vpi_k^s}^\top$ denote the state-wise Fisher matrix in logit coordinates. For every logit residual $\vr_k^s(\vz)$, the per-state least-squares terms in \cref{eq:shift_objective_comparison} under the optimal SDO, zero offset, and uniform centering are:
+\begin{equation}
+\begin{aligned}
+\textnormal{optimal:}\quad
+&
+\frac{1}{2}
+\vr_k^s(\vz)^\top
+\mF_s
+\vr_k^s(\vz),
+\label{eq:optimal_shift_local_geometry}
+\qquad
+\textnormal{zero:}\quad
+\frac{1}{2}
+\vr_k^s(\vz)^\top
+\left[
+\mF_s
++
+\vpi_k^s{\vpi_k^s}^\top
+\right]
+\vr_k^s(\vz),
+\\
+\textnormal{uniform:}\quad
+&
+\frac{1}{2}
+\vr_k^s(\vz)^\top
+\bigg[
+\mF_s
++
+\big(
+\vpi_k^s
+-
+\frac{1}{|\mathcal A|}\vone
+\big)
+\big(
+\vpi_k^s
+-
+\frac{1}{|\mathcal A|}\vone
+\big)^\top
+\bigg]
+\vr_k^s(\vz).
+\end{aligned}
+\end{equation}
+\end{proposition}
+The proof is provided in \cref{proof:shift_induced_local_geometry}.
+
+The identities in \cref{prop:shift_induced_local_geometry} hold state-wise and therefore remain valid when the state-wise losses are averaged under any state distribution or over a finite collection of sampled states.
+They provide a geometric interpretation of the fitting objective: with the optimal SDO, the approximation error of the logit displacement is measured by the state-wise Fisher seminorm $\frac{1}{2}\|\vr_k^s(\vz)\|_{\mF_s}^2$.
+In contrast, zero offset and uniform centering introduce additional positive-semidefinite terms into the local curvature and generally do not preserve this Fisher geometry exactly.
+Optimizing the SDO therefore ensures that the approximation error is evaluated under the state-wise Fisher geometry.
+This motivates the name \emph{\textbf{Lo}cal-\textbf{C}urvature \textbf{A}dvantage \textbf{L}ogit Regression} (\method).
+
+\begin{examplebox}{Offset rules under a restricted logit class}{restricted_shift}
+Consider one state with $\vpi_k^s=(0.8,0.15,0.05)$,
+$A^{\pi_k}(s,\cdot)=(0.35,-1.65,-0.65)$, and $\eta=1$, and restrict the feasible
+logit displacements to
+$\mathcal Z\coloneq\{\vz:\vz^s-\vz_k^s=(\alpha,0,0),\ \alpha\in\mathbb R\}$.
+Since $\mathcal Z$ is not closed under arbitrary SDOs,
+the three objectives in \cref{prop:shift_induced_local_geometry}
+select different candidate logits. Their resulting Fisher residuals are
+$\frac{3}{80}\;(\textnormal{optimal})
+<
+\frac{5119}{115600}\;(\textnormal{uniform})
+\ll
+\frac{3511}{10000}\;(\textnormal{zero})$.
+Negative-entropy AMPO \citep{DBLP:conf/nips/AlfanoYR23} fits the fixed
+representative $Q^{\pi_k}(s,\cdot)=A^{\pi_k}(s,\cdot)+V^{\pi_k}(s)$ and produces the residual
+$\frac{3}{80}+\frac{4}{25}(V^{\pi_k}(s)-\frac{7}{5})^2$. Profiling the SDO instead
+gives the Fisher projection and removes fitting error caused only by the
+selected equivalent logit representative.
+\end{examplebox}
+
+\subsection{Neural Reparameterization}
+
+The logit-space construction extends to any differentiable neural
+parameterization. Let $\Theta\subseteq\mathbb R^p$ and let
+$g:\Theta\to(\mathbb R^{|\mathcal A|})^{\mathcal S}$ map shared parameters to
+logits, $g(\vtheta)=\vz_\vtheta$; write $\vz_k=\vz_{\vtheta_k}$,
+$\pi_k=\pi_{\vtheta_k}$, $\vpi_k^s=\vpi_{\vtheta_k}^s$, and
+$d_k\coloneq d_{\rho_0}^{\pi_{\vtheta_k}}$. At the population level, we restrict
+the feasible class in \cref{eq:logits_displacement_surrogate} to $g(\Theta)$ and
+minimize $\mathcal L_k(g(\vtheta))$ over $\vtheta\in\Theta$.
+
+\paragraph{Local connection with NPG.}
+We now show the above optimal SDO is inherently connected to NPG.
+Let $\mJ_k^s\coloneq\left.\partial\vz_\vtheta^s/\partial\vtheta^\top\right|_{\vtheta=\vtheta_k}$ and linearize the logit displacement as $\vz_{\vtheta_k+\Delta\vtheta}^s-\vz_{\vtheta_k}^s\approx\mJ_k^s\Delta\vtheta$. By \cref{prop:shift_induced_local_geometry}, the quadratic term of the linearized optimal SDO objective is
+\begin{equation}
+\frac{1}{2}\mathbb E_{s\sim d_k}
+\left[(\mJ_k^s\Delta\vtheta)^\top\mF_s(\mJ_k^s\Delta\vtheta)\right]
+=
+\frac{1}{2}\Delta\vtheta^\top
+\mathbb E_{s\sim d_k}
+\left[{\mJ_k^s}^\top\mF_s\mJ_k^s\right]
+\Delta\vtheta .
+\label{eq:parameter_fisher_pullback}
+\end{equation}
+The matrix above is the parameter-space Fisher obtained by pulling back the state-wise Fisher through the logit map. Together with the policy gradient linear term $\vg_k\coloneq\mathbb E_{s\sim d_k}[{\mJ_k^s}^\top\mF_sA^{\pi_k}(s,\cdot)]$, its minimum-norm solution is the NPG direction $\Delta\vtheta_{\mathrm{NPG}}=\eta\mF_{\vtheta,k}^{\dagger}\vg_k$, where $\mF_{\vtheta,k}\coloneq\mathbb E_{s\sim d_k}[{\mJ_k^s}^\top\mF_s\mJ_k^s]$.
+Thus, the locally linearized optimal SDO objective recovers NPG, while \method directly fits the finite logit displacement. Zero offset and uniform centering generally alter this local geometry through their additional terms.
+
+\begin{examplebox}[unbreakable]{Fitting accuracy under nonlinear shared logits}{nonlinear_shared_logits}
+\noindent
+\begin{minipage}[t]{0.65\linewidth}
+\vspace{0pt}
+\raggedright
+Consider the two-state MDP of \citet{DBLP:conf/nips/Kakade01}. Staying at $s_i$ or $s_j$ yields reward $1$ or $2$, while switching yields $0$ and changes the state. The preferred behavior therefore switches at $s_i$ and stays at $s_j$.
+Using the shared logit map $g(\vtheta)=\vz_\vtheta$, we set $\vz_\vtheta^{s_i}=(0,\theta_1)^\top$ and $\vz_\vtheta^{s_j}=(0,\theta_2+\theta_1^2)^\top$. With the first action logit fixed to zero, the second equals the log-odds of the second action relative to the first.
+We compare PG, NPG, exact \method, and approximate \method with $50$ or $200$ fitting steps. At each policy update, exact \method analytically inverts this nonlinear map to match the state-wise target exactly. Approximate \method instead starts from the current parameters and applies gradient descent steps to fit the objective.
+\textbf{Result.}
+As shown in the figure, PG remains in a lower-return region, whereas NPG and exact \method approach the preferred policy. Increasing the fitting budget from $50$ to $200$ steps moves approximate \method closer to the exact update in both return and policy trajectory. \cref{app:toy_setup} provides complete details.
+\end{minipage}
+\hfill
+\begin{minipage}[t]{0.35\linewidth}
+\vspace{0pt}
+\centering
+\includegraphics[width=\linewidth]{img_new/nonlinear_shared_coupled_combined_summary_v2.pdf}
+\end{minipage}
+\end{examplebox}
+
+\subsection{Theoretical analysis: Regret Bound for Realized Logit Updates}
+We now show that the optimal SDO gives the smallest member of the corresponding family of $L_2$-controlled regret
+upper bounds in terms of the realized population fitting error for a fixed realized policy sequence, and then compare policies trained with different SDO rules.
+Let $\pi^\star$ be a fixed comparator policy and write
+$d^\star=d_{\rho_0}^{\pi^\star}$. For each iteration $k$, define the old-policy fitting distribution $\mu_k(s,a)=d_k(s)\pi_k(a| s).$
+
+\begin{assumption}[State-action concentrability]
+\label{ass:state_action_distribution_transfer}
+    There exists $C_\mu < \infty$ such that for all $k \geq 0$,
+    \begin{align}
+        \mathbb{E}_{(s,a)\sim \mu_k}\Big[\Big(\frac{d^\star(s)\pi_{k+1}(a| s)}{\mu_k(s,a)}\Big)^2\Big]\leq C_\mu\quad \text{and}\quad
+        \mathbb{E}_{(s,a)\sim \mu_k}\Big[\Big(\frac{d^\star(s)\pi^\star(a| s)}{\mu_k(s,a)}\Big)^2\Big]\leq C_\mu
+    \end{align}
+\end{assumption}
+The concentrability coefficient $C_\mu$ quantifies how well the old-policy fitting distribution $\mu_k$ covers the distributions $d^\star(s)\pi_{\vtheta_{k+1}}(a\mid s)$ and $d^\star(s)\pi^\star(a\mid s)$.
+Similar $L_2$ concentrability assumptions appear in approximate PMD and NPG analyses~\citep{DBLP:conf/nips/AlfanoYR23,DBLP:journals/siamjo/CayciHS24,DBLP:conf/iclr/YuanDGLX23}.
+As in these works, the coefficient can be large when the fitting distribution assigns little probability to state-action pairs that are important under the target distributions.
+Although softmax policies assign positive action probabilities, these probabilities may approach zero during training, so this assumption is not automatically satisfied in practice.
+
+For arbitrary SDOs $c_k:\mathcal S\rightarrow\mathbb R$, define
+\begin{align}
+\varepsilon_{k,c_k}^s(a)\coloneq\eta^{-1}\!\left[z_{\vtheta_{k+1}}^s(a)-z_{\vtheta_k}^s(a)-c_k(s)\right]-A^{\pi_k}(s,a),\quad \varepsilon_k^s(a)\coloneq\varepsilon_{k,c_{\vz_{\vtheta_{k+1}}}^\star}^s(a).
+\label{eq:optimal_shift_l2_residual}
+\end{align}
+Summarize the realized population fitting error over $T$ updates by
+\begin{align}
+\varepsilon_{c,T}^2\coloneq\frac{1}{T}\sum_{k=0}^{T-1}\mathbb E_{\mu_k}\!\left[\left(\varepsilon_{k,c_k}^s(a)\right)^2\right],\qquad \varepsilon_T^2\coloneq\left.\varepsilon_{c,T}^2\right|_{c_k(s)=c_{\vz_{\vtheta_{k+1}}}^\star(s)}=\frac{2}{\eta^2T}\sum_{k=0}^{T-1}\mathcal L_k(\vz_{\vtheta_{k+1}}).
+\label{eq:average_optimal_shift_l2_error}
+\end{align}
+\begin{theorem}[Optimal SDO minimizes the fitting error term]
+\label{thm:smallest_regret_bound}
+Under~\cref{ass:state_action_distribution_transfer}, let the comparator $\pi^\star$ be an optimal policy, i.e., $\pi^\star\in\arg\max_{\pi}J(\pi)$. Let $D_0\coloneq\mathbb E_{s\sim d^\star}\left[D_{\mathrm{KL}}\left(\vpi^{s,\star}\Vert\vpi_0^s\right)\right] \in (0, \infty).$ Recall the bounded reward $|r(s,a)|\leq R_{\max}, \forall s\in \mathcal S, a\in \mathcal A,$ the advantages satisfy $|A^{\pi_k}(s,a)|\leq B_A= \frac{2R_{\max}}{1-\gamma},\forall k,s,a$.  With the fixed step size $\eta=\sqrt{2D_0/(B_A^2T)}$, for every collection of SDOs $\{c_k:\mathcal S\rightarrow\mathbb R\}_{k=0}^{T-1}$ evaluated on the same realized logit displacements,
+\begin{align}
+\frac{1}{T}\sum_{k=0}^{T-1}\left(J(\pi^\star)-J(\pi_k)\right)
+\leq{\mathcal C_1}T^{-\frac{1}{2}}+\mathcal C_2 \varepsilon_T=\min_{\{c_k:\mathcal S\rightarrow\mathbb R\}_{k=0}^{T-1}}\left\{ {\mathcal C_1}T^{-\frac{1}{2}}+\mathcal C_2 \varepsilon_{c,T} \right\}.
+\label{eq:regret_bound_approximation_floor}
+\end{align}
+where $\mathcal C_1\coloneq B_A\sqrt{2D_0}/(1-\gamma)$ and $\mathcal C_2\coloneq 2\sqrt{C_\mu}/(1-\gamma)$. \\
+Moreover, $\varepsilon_{c,T}^2=\varepsilon_T^2+\frac{1}{\eta^2T}\sum_{k=0}^{T-1}\mathbb E_{s\sim d_k}\Big[\big(c_k(s)-c_{\vz_{\vtheta_{k+1}}}^\star(s)\big)^2\Big].$
+\end{theorem}
+The proof is in \cref{app:proof:thm:regret_bound}.
+The first term in
+\cref{eq:regret_bound_approximation_floor} is the usual
+$O(T^{-1/2})$ optimization term, while the second term depends on the
+realized population fitting error.
+For the same realized logit
+displacements, the decomposition in
+\cref{thm:smallest_regret_bound} shows that any
+SDO other than $c_{\vz_{\vtheta_{k+1}}}^\star(s)$ adds a nonnegative squared
+error.
+The optimal SDO removes this action-independent component and consequently gives the smallest $L_2$-based regret upper bound for the realized policy sequence.
+
+To compare training rules, let $c_\vz(s)$ be any SDO rule in \cref{eq:shift_objective_comparison}, i.e., an action-independent offset that may depend on $\vz$ and $\pi_k$, and let $\mathcal L_k^{c}(\vz)$ denote the corresponding objective, so that $\mathcal L_k^{c^\star}=\mathcal L_k$. Starting from $\vz_0$, training with rule $c$ selects $\vz_{k+1}^{c}\in\arg\min_{\vz\in\mathcal Z}\mathcal L_k^{c}(\vz)$ and produces the policies $\pi_k^c$. Define the uniform fitting errors $\bar\varepsilon(c)^2\coloneq\sup_{\vz_k\in\mathcal Z}\frac{2}{\eta^2}\mathcal L_k(\vz_{k+1}^{c})$ and $\bar\varepsilon_{c}(c)^2\coloneq\sup_{\vz_k\in\mathcal Z}\frac{2}{\eta^2}\mathcal L_k^{c}(\vz_{k+1}^{c})$, which measure the updates selected by rule $c$ under the Fisher geometry of \method and under the rule's own offset, respectively.
+
+\begin{corollary}[Comparison of SDO training rules]
+\label{cor:sdo_rule_comparison}
+Under the conditions of \cref{thm:smallest_regret_bound}, suppose that \cref{ass:state_action_distribution_transfer} holds along the policy sequences of both $c^\star$ and $c$. Then, for every SDO rule $c$,
+\begin{align}
+\frac{1}{T}\sum_{k=0}^{T-1}\left(J(\pi^\star)-J(\pi_k^c)\right)
+\leq{\mathcal C_1}T^{-\frac{1}{2}}+\mathcal C_2\,\bar\varepsilon(c), \qquad \bar\varepsilon(c^\star)\leq\bar\varepsilon(c)\leq\bar\varepsilon_{c}(c)
+\label{eq:sdo_rule_regret_bound}
+\end{align}
+where $\mathcal C_1\coloneq B_A\sqrt{2D_0}/(1-\gamma)$ and $\mathcal C_2\coloneq 2\sqrt{C_\mu}/(1-\gamma)$.
+\end{corollary}
+The proof is in \cref{app:proof:cor:sdo_rule_comparison}. Therefore, among SDO training rules, including zero offset, uniform centering, and the $Q$-based representative of negative-entropy AMPO ($c_\vz(s)=\eta V^{\pi_k}(s)$), \method gives the smallest regret upper bound. 
+
+\subsection{Practical Algorithm and Top-$K$ Approximation for Large Action Spaces}
+\paragraph{Practical Objective.}
+At iteration $k$, we roll out the current policy $\pi_k$ to collect a batch of state--action pairs
+$\mathcal D_k=\{(s_t,a_t)\}_{t=1}^{N}$ and estimate their advantages
+$\{\widehat A_t\}_{t=1}^{N}$.
+For a sampled state--action pair $(s_t,a_t)$ and a candidate logit function
+$\vz_\vtheta\in\mathcal Z$, define the optimal SDO $c_{\vz_\vtheta}^\star(s_t) \coloneq \sum_{b\in\mathcal A}
+\pi_k(b| s_t)
+\left[
+z_\vtheta^{s_t}(b)
+-
+z_{\vtheta_k}^{s_t}(b)
+\right].$
+Given a minibatch $\mathcal B\subseteq\mathcal D_k$, the empirical actor
+loss is
+\begin{align}
+\widehat{\mathcal L}_k(\vtheta)
+=
+\frac{1}{2|\mathcal B|}
+\sum_{t\in\mathcal B}
+\left(
+z_\vtheta^{s_t}(a_t)
+-
+z_{\vtheta_k}^{s_t}(a_t)
+- c_{\vz_\vtheta}^\star(s_t)
+-
+\eta\widehat A_t
+\right)^2,
+\qquad
+\vtheta\in\Theta.
+\label{eq:practical_pi_pg_loss}
+\end{align}
+The old-policy logits, probabilities, and advantage estimates are held
+fixed throughout the update. We optimize
+\cref{eq:practical_pi_pg_loss} for a fixed number of minibatches and
+use the resulting logit as $\vz_{\vtheta_{k+1}}$.
+
+\paragraph{Top-$K$ approximation for large action spaces.}
+When the action space contains tens of thousands of tokens,
+storing the full old-policy logit vector or probability distribution at every generated token can therefore introduce
+substantial memory overhead.
+In LLM post-training,
+the next-token distribution of an LLM is often concentrated on a
+relatively small subset of the vocabulary.
+We use this property to
+approximate the optimal SDO using only the $K$ tokens with the largest
+probabilities under the old policy. For each sampled state $s_t$, let
+$\mathcal T_t^K=\operatorname{TopK}(\vpi_k^{s_t},K), 1 \leq K \leq |\mathcal A|, $ denote the old-policy
+Top-$K$ support. We normalize the retained probabilities as
+$\overline{\pi}_k^K(b| s_t)
+=
+\pi_k(b| s_t)/
+\sum_{j\in\mathcal T_t^K}\pi_k(j| s_t)$ for
+$b\in\mathcal T_t^K$. Define the approximated optimal SDO $ c_{\vz_\vtheta}^{K}(s_t) \coloneq\sum_{b\in\mathcal T_t^K}
+\overline{\pi}_k^K(b| s_t)
+\left[
+z_\vtheta^{s_t}(b)
+-
+z_{\vtheta_k}^{s_t}(b)
+\right].$ By replacing
+$c^\star_{\vz_\vtheta(s_t)}$ in \cref{eq:practical_pi_pg_loss} with
+$c_{\vz_\vtheta}^{K}(s_t)$, we obtain the practical Top-$K$ \method objective.
+\cref{cor:topk_regret_bound} in~\cref{app:proof:topk_regret_bound} shows that, for fixed realized logit displacements, Top-$K$ adds exactly its normalized mean-squared SDO error to squared fitting residual. The error is bounded by the average squared product of omitted policy mass and the range of normalized logit displacements, and changes only the residual-dependent regret term.
+
+\section{Experimental results}
+We evaluate~\method in two representative regimes with softmax policies:
+discrete controls with convolutional networks, and large language model post-training with Transformer architectures.
+
+\subsection{Discrete Controls}
+\paragraph{Experiment Setup.}
+We first evaluate~\method on Atari \citep{Bellemare_2013} and Procgen \citep{cobbe2020leveragingproceduralgenerationbenchmark}, comparing \method with PPO \citep{DBLP:journals/corr/SchulmanWDRK17}, ACKTR \citep{wu2017scalable}, V-MPO \citep{DBLP:conf/iclr/SongASCSRNALTHB20} and MDPO \citep{DBLP:conf/iclr/TomarSEG22}.
+Details are in~\cref{app:vision_implementation}.
+
+\begin{table}[h]
+\centering
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lccc@{\hspace{10pt}}ccc}
+\toprule
+& \multicolumn{3}{c}{Atari HNS}
+& \multicolumn{3}{c}{Procgen normalized score} \\
+\cmidrule(lr){2-4}
+\cmidrule(lr){5-7}
+Algorithm
+& \shortstack{\strut IQM\\[-2pt]{\scriptsize\strut($\pm$ bootstrap SE)}}
+& \shortstack{\strut Mean\\[-2pt]{\scriptsize\strut($\pm$ seed SD)}}
+& \shortstack{\strut Median\\[-2pt]{\scriptsize\strut($\pm$ bootstrap SE)}}
+& \shortstack{\strut IQM\\[-2pt]{\scriptsize\strut($\pm$ bootstrap SE)}}
+& \shortstack{\strut Mean\\[-2pt]{\scriptsize\strut($\pm$ seed SD)}}
+& \shortstack{\strut Median\\[-2pt]{\scriptsize\strut($\pm$ bootstrap SE)}} \\
+\midrule
+\method
+& $\textbf{151.39}^{\pm 5.53}$ & $\textbf{812.96}^{\pm 177.62}$ & $\textbf{141.53}^{\pm 4.83}$
+& $\textbf{42.48}^{\pm 2.69}$ & $\textbf{43.56}^{\pm 4.75}$ & $\textbf{39.12}^{\pm 3.68}$ \\
+V-MPO
+& $45.86^{\pm 2.08}$ & $226.79^{\pm 7.43}$ & $34.50^{\pm 3.55}$
+& $5.87^{\pm 1.76}$ & $3.57^{\pm 8.13}$ & $7.61^{\pm 2.93}$ \\
+ACKTR
+& $74.24^{\pm 3.64}$ & $296.79^{\pm 18.12}$ & $77.14^{\pm 7.24}$
+& $5.15^{\pm 1.42}$ & $11.09^{\pm 10.51}$ & $3.83^{\pm 1.29}$ \\
+PPO
+& $104.19^{\pm 3.15}$ & $322.49^{\pm 30.01}$ & $93.03^{\pm 9.40}$
+& $26.00^{\pm 3.40}$ & $34.25^{\pm 7.03}$ & $18.80^{\pm 4.23}$ \\
+MDPO
+& $105.12^{\pm 4.84}$ & $426.62^{\pm 52.38}$ & $86.49^{\pm 7.97}$
+& $6.23^{\pm 1.02}$ & $11.21^{\pm 2.89}$ & $5.37^{\pm 1.70}$ \\
+\bottomrule
+\end{tabular}
+\caption{Aggregate normalized performance on Atari and Procgen over 5 random seeds.
+IQM and median
+superscripts are bootstrap standard errors obtained by resampling observed seeds within each fixed environment ($200{,}000$ replicates).
+}
+\label{tab:visual_control_summary}
+\end{table}
+
+\paragraph{Atari Games.}
+As shown in \cref{tab:visual_control_summary}, \method achieves the highest IQM, mean, and median Atari HNS, outperforming the strongest baseline for each metric by $44.0\%$, $90.6\%$, and $52.1\%$, respectively.
+Specifically, MDPO is the strongest baseline in terms of IQM and mean, while PPO has the strongest baseline median.
+Accordingly, the seed standard deviation of the mean for \method is noticeably larger than those of the baselines.
+This variability is highly concentrated in \texttt{VideoPinball} and \texttt{Gopher}: excluding these two environments reduces the standard deviation to $18.74$ (Atari Results without \texttt{VideoPinball} and \texttt{Gopher} are provided in \cref{tab:atari_without_videopinball_gopher}).
+\Cref{fig:atari_learning_curve,fig:atari_learning_curve2,tab:atari_env_hns_sorted} provide the learning curves and per-environment HNS results. Our baselines are also competitive with prior implementations.
+Related Atari results are reported in \citet{le2022learning, huang2022cleanrl, wu2017scalable, DBLP:journals/corr/SchulmanWDRK17}.
+
+\paragraph{Procgen.}
+As shown in \cref{tab:visual_control_summary}, \method outperforms the strongest baseline PPO
+on all three aggregate metrics,
+including an IQM increase from $26.00$ to $42.48$, with lower variability (\cref{tab:visual_control_summary}).
+Per-environment learning curves are in \cref{fig:procgen_learning_curve}.
+
+\subsection{Large Language Model Post-Training}
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.99\linewidth]{img_new/rlhf_four_model_main_figure.pdf}
+    \caption{RLHF training results across four Llama and Qwen models. We report all RLHF training diagnostics in \cref{fig:rlhf_per_model_diagnostics}.}
+    \label{fig:rlhf_main_results}
+\end{figure}
+\paragraph{Experiment Setup.}
+We next evaluate \method with autoregressive language models, where the
+softmax action space corresponds to the model vocabulary. We conduct RLHF and RLVR experiments with Qwen \citep{DBLP:journals/corr/abs-2412-15115} and Llama models \citep{DBLP:journals/corr/abs-2407-21783} ranging from 3B to 8B parameters. For RLHF, we compare standard PPO with \method using the same GAE advantages. For RLVR, we perform two paired comparisons: PPO with \method using the same GAE advantages, and GRPO with \method using group-relative advantages.
+Across all comparisons, we keep the model initialization, rollout settings,
+reward signal, advantage estimator, optimizer, and training budget fixed,
+and change only the actor objective. The detailed configuration is in~\cref{app:llm_implementation}.
+
+\paragraph{RLHF and RLVR.}
+\cref{fig:rlhf_main_results} summarizes the RLHF results across four Llama and Qwen models. \method consistently achieves higher training reward than PPO while maintaining a similar scale of KL divergence. Over four different models, \method improves the final reward from $18.6$ to $19.2$, $14.0$ to $16.6$, $14.4$ to $17.0$, and $14.9$ to $16.5$.
+With three training seeds, the Math Avg.\ difference between \method and the corresponding baseline ranges from $0.00$ to $+2.09$ points across the eight comparisons in \cref{tab:latest-all-models}. General Avg.\ differs from the baseline by $-0.11$ to $+1.16$ points. \method therefore performs comparably to PPO and GRPO in mathematical reasoning and does not degrade the models' general capabilities. In three of the four comparisons on 3B models, it also retains the required answer format on HotpotQA better than the baselines (\cref{tab:llm_missing_answer_rate}).
+The appendix further reports an RLHF evaluation with reward models not used in training (\cref{app:rlhf_cross_reward}), the regression loss of \method (\cref{app:rlvr_regression_loss}), and the sensitivity to $\eta$ on Atari and Procgen (\cref{app:eta_sensitivity_control}).
+
+\paragraph{KL loss and Entropy.}
+KL loss and token entropy are important stability diagnostics in LLM post-training.
+In \cref{fig:rlhf_main_results,fig:rlhf_per_model_diagnostics,fig:rlvr_per_model_diagnostics_ppo,fig:rlvr_per_model_diagnostics_grpo},
+we report the KL loss as the token average of the sampled-action estimate of $D_{\mathrm{KL}}(\pi_\vtheta(\cdot|s)\Vert\pi_{\mathrm{ref}}(\cdot|s))$, over response-token states $s$, where $\pi_{\mathrm{ref}}$ is a frozen copy of the actor at the start of training, and report entropy as the corresponding token average of the full-vocabulary conditional entropy $\mathcal H(\pi_\vtheta(\cdot|s))\coloneqq-\sum_{a\in\mathcal A}\pi_\vtheta(a|s)\log\pi_\vtheta(a|s)$.
+In most displayed comparisons, \method ends training with a lower KL loss and a higher entropy than PPO or GRPO. In RLHF, entropy under PPO declines for all four models, whereas under \method it rises after a brief initial transient and then plateaus for the two Llama models. We report these as observations only. Neither quantity has a preferred value, we report them to characterize how the training dynamics of the two objectives differ. 
+
+\begin{table}[t]
+\centering
+\providecommand{\seedstd}[1]{$^{\pm #1}$}
+\scriptsize
+\setlength{\tabcolsep}{1.8pt}
+\renewcommand{\arraystretch}{0.96}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lll*{7}{c}|c@{}}
+\toprule
+Model & Adv. & Method & \multicolumn{7}{c|}{Mathematical Reasoning} & \shortstack{General\\Capabilities} \\
+\cmidrule(lr){4-10}\cmidrule(lr){11-11}
+& & & \shortstack{MATH\\500} & \shortstack{MATH\\Hard} & \shortstack{GSM\\8K} & \shortstack{GSM\\P1} & \shortstack{GSM\\P2} & \shortstack{AMC\\23} & Avg. & Avg. \\
+\midrule
+\multirow{5}{*}{Llama-3.2-3B} & Base & Base & 47.35 & 26.02 & 76.18 & 54.85 & 34.14 & 46.56 & 47.52 & 30.26 \\
+\cmidrule(lr){2-11}
+ & \multirow{2}{*}{PPO} & PPO & 55.63\seedstd{1.48} & 31.68\seedstd{2.57} & \textbf{80.96}\seedstd{0.72} & \textbf{61.66}\seedstd{2.39} & \textbf{42.89}\seedstd{3.74} & 53.02\seedstd{7.02} & 54.31\seedstd{2.36} & 34.27\seedstd{0.94} \\
+ & & \method & \textbf{56.50}\seedstd{1.33} & \textbf{33.25}\seedstd{1.57} & 80.58\seedstd{0.94} & 59.54\seedstd{2.33} & 40.83\seedstd{2.20} & \textbf{56.35}\seedstd{4.45} & \textbf{54.51}\seedstd{1.91} & \textbf{34.58}\seedstd{0.42} \\
+ \cmidrule(lr){2-11}
+ & \multirow{2}{*}{GRPO} & GRPO & 58.77\seedstd{4.41} & 34.22\seedstd{4.08} & 82.14\seedstd{1.20} & 63.07\seedstd{1.87} & 43.91\seedstd{1.82} & 54.58\seedstd{11.39} & 56.11\seedstd{3.89} & 34.20\seedstd{0.84} \\
+ & & \method & \textbf{60.68}\seedstd{1.61} & \textbf{37.01}\seedstd{0.87} & \textbf{82.22}\seedstd{0.21} & \textbf{64.88}\seedstd{1.36} & \textbf{47.43}\seedstd{0.85} & \textbf{56.98}\seedstd{3.21} & \textbf{58.20}\seedstd{1.11} & \textbf{34.45}\seedstd{0.52} \\
+\midrule
+\multirow{5}{*}{Llama-3.1-8B} & Base & Base & 56.27 & 34.43 & 87.59 & 73.93 & 55.68 & 61.56 & 61.58 & 39.46 \\
+\cmidrule(lr){2-11}
+ & \multirow{2}{*}{PPO} & PPO & 59.01\seedstd{0.20} & 36.02\seedstd{0.20} & 87.82\seedstd{0.07} & \textbf{75.20}\seedstd{0.21} & 56.82\seedstd{0.23} & 61.88\seedstd{1.90} & 62.79\seedstd{0.23} & \textbf{41.00}\seedstd{0.16} \\
+ & & \method & \textbf{59.11}\seedstd{0.64} & \textbf{36.03}\seedstd{0.14} & \textbf{87.99}\seedstd{0.03} & 75.09\seedstd{0.06} & \textbf{56.84}\seedstd{0.32} & \textbf{63.23}\seedstd{0.36} & \textbf{63.05}\seedstd{0.15} & 40.99\seedstd{0.22} \\
+\cmidrule(lr){2-11}
+ & \multirow{2}{*}{GRPO} & GRPO & \textbf{60.38}\seedstd{0.29} & 36.99\seedstd{0.19} & 88.17\seedstd{0.23} & 75.89\seedstd{0.15} & 57.87\seedstd{0.17} & 60.63\seedstd{0.31} & 63.32\seedstd{0.08} & 41.70\seedstd{0.21} \\
+ & & \method & 60.32\seedstd{0.30} & \textbf{37.60}\seedstd{0.09} & \textbf{88.34}\seedstd{0.15} & \textbf{76.15}\seedstd{0.17} & \textbf{58.34}\seedstd{0.48} & \textbf{63.33}\seedstd{0.72} & \textbf{64.01}\seedstd{0.18} & \textbf{41.78}\seedstd{0.26} \\
+\midrule
+\multirow{5}{*}{Qwen2.5-3B} & Base & Base & 67.97 & 45.19 & 86.14 & 73.10 & 52.18 & 58.44 & 63.84 & 37.89 \\
+\cmidrule(lr){2-11}
+ & \multirow{2}{*}{PPO} & PPO & 68.66\seedstd{0.61} & \textbf{45.94}\seedstd{0.34} & \textbf{86.97}\seedstd{0.08} & \textbf{74.09}\seedstd{0.15} & \textbf{53.18}\seedstd{0.15} & 57.92\seedstd{0.48} & 64.46\seedstd{0.10} & 38.36\seedstd{0.08} \\
+ & & \method & \textbf{68.89}\seedstd{0.54} & 45.84\seedstd{0.13} & 86.78\seedstd{0.08} & 73.54\seedstd{0.15} & 52.73\seedstd{0.12} & \textbf{59.79}\seedstd{2.13} & \textbf{64.59}\seedstd{0.44} & \textbf{38.51}\seedstd{0.28} \\
+\cmidrule(lr){2-11}
+ & \multirow{2}{*}{GRPO} & GRPO & 70.50\seedstd{0.75} & 48.28\seedstd{0.27} & \textbf{88.46}\seedstd{0.16} & \textbf{76.27}\seedstd{1.58} & \textbf{57.16}\seedstd{2.93} & \textbf{59.58}\seedstd{0.48} & 66.71\seedstd{0.78} & 38.95\seedstd{0.28} \\
+ & & \method & \textbf{71.57}\seedstd{1.01} & \textbf{49.06}\seedstd{1.03} & 88.25\seedstd{0.48} & 76.01\seedstd{1.20} & 56.35\seedstd{1.81} & \textbf{59.58}\seedstd{2.51} & \textbf{66.80}\seedstd{0.72} & \textbf{40.11}\seedstd{0.69} \\
+\midrule
+\multirow{5}{*}{Qwen2.5-7B} & Base & Base & 75.75 & 56.30 & 92.94 & 84.03 & 71.81 & 70.94 & 75.30 & 43.79 \\
+\cmidrule(lr){2-11}
+ & \multirow{2}{*}{PPO} & PPO & 76.53\seedstd{0.09} & \textbf{57.01}\seedstd{0.20} & \textbf{93.27}\seedstd{0.12} & 84.13\seedstd{0.09} & 72.16\seedstd{0.09} & 72.60\seedstd{2.08} & \textbf{75.95}\seedstd{0.32} & 43.90\seedstd{0.41} \\
+ & & \method & \textbf{76.65}\seedstd{0.41} & 56.73\seedstd{0.29} & 93.23\seedstd{0.16} & \textbf{84.21}\seedstd{0.03} & \textbf{72.19}\seedstd{0.37} & \textbf{72.71}\seedstd{1.98} & \textbf{75.95}\seedstd{0.17} & \textbf{44.10}\seedstd{0.34} \\
+\cmidrule(lr){2-11}
+ & \multirow{2}{*}{GRPO} & GRPO & 76.86\seedstd{0.43} & 57.20\seedstd{0.38} & 93.39\seedstd{0.08} & \textbf{84.33}\seedstd{0.13} & 72.26\seedstd{0.34} & 71.67\seedstd{0.79} & 75.95\seedstd{0.16} & \textbf{43.90}\seedstd{0.03} \\
+ & & \method & \textbf{76.88}\seedstd{0.13} & \textbf{57.24}\seedstd{0.23} & \textbf{93.40}\seedstd{0.10} & \textbf{84.33}\seedstd{0.16} & \textbf{72.53}\seedstd{0.32} & \textbf{73.13}\seedstd{0.63} & \textbf{76.25}\seedstd{0.12} & 43.79\seedstd{0.32} \\
+\bottomrule
+\end{tabular*}
+\caption{RLVR Average@8 evaluation results. Adv. groups results by advantage estimator, while Method compares \method with the corresponding baseline using the same advantages. Each entry is the mean over three training seeds, with the standard deviation as a subscript, and Base is evaluated once. General Avg. is the mean over GPQA, MMLU-Pro, and HotpotQA, where the HotpotQA score is the mean of EM and F1. \cref{tab:rlvr_general,tab:llm_general_original_scorer} report the per-task scores.}
+\label{tab:latest-all-models}
+\end{table}
+
+\subsection{Ablations and sensitivity analysis}
+\paragraph{State-dependent Offset.}
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=\textwidth]{img_new/qwen25_3b_rlvr_shift_eta_ablation.pdf}
+    \caption{SDO ablation for RLVR with
+    Qwen2.5-3B-Instruct. The model is evaluated on the
+    same fixed $10\%$ subset of MATH-500 .
+    }
+    \label{fig:policy_centering_ablation}
+\end{figure}
+
+As shown in \cref{fig:policy_centering_ablation}, at the conservative step size $\eta=0.1$, all three variants remain near the
+base-model accuracy. At the more aggressive step sizes
+$\eta\in\{1,10\}$, only the optimal SDO runs avoid accuracy collapse. During later training, both alternatives also have markedly
+larger KL losses than the optimal SDO, but fail in different ways. Uniform
+centering shows sustained upward trends in both entropy and response length.
+Zero offset instead has sharply fluctuating entropy, while response length
+generally trends downward; for $\eta=10$, it first falls close to zero and
+then rebounds rapidly.
+Further Atari results in \cref{app:atari_shift_ablation} show the same trend for both advantage and $Q$-value based targets. In particular, the Q-value target zero offset variant exactly recovers negative-entropy AMPO \citep{DBLP:conf/nips/AlfanoYR23}. RLHF results are also reported in \cref{app:rlhf_shift_ablation}.
+Across these tasks, zero offset and uniform centering do not reliably support stable and effective learning, highlighting the practical importance of optimizing the SDO.
+\paragraph{Top-$K$ Approximation.}
+\begin{figure}[h]
+    \centering    \includegraphics[width=0.95\linewidth]{img_new/llama32_3b_topk_ablation_with_math500.pdf}
+    \caption{Top-$K$ ($K\in\{16,32,64,128,256\}$) for RLVR training of Llama-3.2-3B-Instruct.
+    The model is evaluated on the fixed $10\%$ subset of MATH-500.
+    }
+    \label{fig:topk_ablation}
+\end{figure}
+As shown in \cref{fig:topk_ablation}, even $K=16$ retains approximately $99.6\%$ of the old-policy probability mass, while increasing $K$ beyond $64$ gives only a small absolute increase in coverage. All choices reach a validation mean@16 of approximately $0.43$--$0.45$, with $K=64$ obtaining the highest final validation accuracy.
+All final evaluation accuracies are approximately $0.57$--$0.59$, and increasing $K$ does not produce a consistent accuracy improvement. The additional peak memory increases from $0.01$ GB for $K=16$ to $0.47$ GB for $K=256$.
+This remains much smaller than storing full old-policy logit vectors.
+More results are deferred to~\cref{tab:topk_relative_update_energy}.
+
+\section{Related Work}
+\paragraph{Policy Mirror Descent.}
+PMD formulates policy improvement as a Bregman-proximal step \citep{pmlr-v97-geist19a,DBLP:journals/mp/Lan23}.
+For tabular MDPs, \citet{JMLR:v23:22-0056Xiao2022} establishes linear convergence with geometrically increasing step sizes.
+For regularized problems, \citet{DBLP:journals/siamjo/ZhanCHCLC23} develop generalized PMD with linear convergence guarantees for convex regularizers.
+Under function approximation, \citet{pmlr-v267-sherman25a} replace restrictive closure conditions with variational gradient dominance and establish convergence rates within the policy class.
+Practical methods differ in how they realize the policy space update with parameterized policies.
+MPO and V-MPO use EM-style procedures that construct an improved nonparametric target and fit it through weighted maximum likelihood \citep{MPO,DBLP:conf/iclr/SongASCSRNALTHB20}.
+MDPO instead approximately solves the proximal objective through multiple gradient steps \citep{DBLP:conf/iclr/TomarSEG22}.
+AMPO fits the dual mirror-descent target by regression, accommodating general score parameterizations and mirror maps \citep{DBLP:conf/nips/AlfanoYR23}.
+PMD-mean regresses log-policy ratios against centered rewards and characterizes the additional $\chi^2$ regularization induced by its approximation of the log-partition term \citep{xu2026approximation}.
+\emph{Comparison with PMD methods.}
+Negative-entropy AMPO regresses toward the fixed $Q$-based representative $\vz^s+\eta Q^{\pi}(s,\cdot)$ without optimizing the SDO~\citep{DBLP:conf/nips/AlfanoYR23}, which induces the same exact policy as the advantage-based target in \method.
+\method instead optimizes the SDO and measures the remaining fitting error in the state-wise Fisher geometry without this extra penalty.
+In contrast to~\citet{xu2026approximation}, \method optimizes the SDO to remove the additional offset-induced penalty rather than characterize an additional regularization term, retaining the original PMD target whenever exact fitting is possible.
+
+\paragraph{Natural Policy Gradient.}
+NPG preconditions the policy gradient with the inverse Fisher information matrix in parameter space \citep{DBLP:conf/nips/Kakade01}.
+\citet{DBLP:journals/jmlr/AgarwalKLM21} establish global convergence guarantees for tabular softmax policies and analyze NPG under function approximation.
+\citet{DBLP:journals/ior/CenCCWC22} establish linear convergence of entropy-regularized tabular NPG and robustness to policy evaluation errors.
+For log-linear policies, \citet{DBLP:journals/siamjo/CayciHS24} prove convergence up to function approximation error.
+Practical implementations seek to reduce the cost of computing NPG updates.
+TRPO uses Fisher-vector products and conjugate gradients \citep{pmlr-v37-schulman15}, while ACKTR uses Kronecker-factored curvature approximations \citep{wu2017scalable}.
+RAT transforms advantages to estimate NPG using standard backpropagation \citep{sun2026randomized}.
+REBEL fits log-policy-ratio differences to reward differences between paired responses, with its locally linearized population objective recovering an NPG update under independent old-policy sampling \citep{DBLP:conf/nips/GaoCZOSBJBL024}.
+\emph{Comparison with NPG methods.}
+\method provides a bridge between PMD and NPG: it fits PMD-induced logit targets, while its locally linearized population objective recovers an NPG step.
+Under matched state/action formulations, state distributions, and target updates, the REBEL~\citep{DBLP:conf/nips/GaoCZOSBJBL024} and \method objectives coincide in expectation up to a constant scaling factor.
+With finite action samples, \method uses an analytically computed optimal SDO in place of REBEL's sampled-pair estimation and avoids additional rollouts to form action pairs.
+Our controlled token-level comparison shows lower curvature-estimation error for both exact and Top-$K$ \method than for sampled pairing, even when the paired estimator uses twice as many action samples (\cref{app:comparison_REBEL}).
+Beyond this practical difference, \method provides a clear perspective on how the SDO affects the curvature of PMD-target regression under function approximation and how preserving this geometry connects PMD to NPG.
+
+\section{Conclusion and Discussion}
+We studied how to realize state-wise mirror-descent updates under function approximation, where target logits are defined only up to a state-dependent offset (SDO).
+Although this freedom leaves the target policy unchanged, its treatment can affect policy fitting.
+\method analytically optimizes the SDO to preserve the old policy's Fisher geometry in logit space.
+Its local linearization recovers NPG without constructing or inverting Fisher matrix.
+Our theoretical results bound average regret through realized fitting error and quantify the effect of Top-$K$ approximation.
+On visual control, \method outperforms strong baselines. In language-model post-training, it performs comparably to PPO and GRPO as a drop-in replacement of the actor loss. Ablations in both domains support the practical importance of optimizing the target-logit representation.
+Our method also has limitations. First, the theoretical analysis relies on exact advantages, whereas practical training uses noisy estimates.
+Second, Top-$K$ centering relies on retaining sufficient old-policy probability mass, which may not hold for high-entropy policies.
+Third, our LLM experiments only replace the actor loss within existing PPO and GRPO pipelines; designing a training procedure around \method is left to future work.
+
+\bibliography{references}
+\bibliographystyle{preprint}
+
+\clearpage
+\appendix
+
+\startcontents[appendices]
+\section*{Appendix Contents}
+\printcontents[appendices]{}{1}{
+    \setcounter{tocdepth}{2}
+}
+
+\clearpage
+\section{Theoretical Setup and Proofs}
+\label[appendix]{app:A}
+\subsection{Markov Decision Processes and Performance Difference}
+\label[appendix]{app:mdp_setup}
+We consider a discounted Markov decision process
+$M=(\mathcal S,\mathcal A,P,r,\gamma,\rho_0)$, where $\mathcal S$ is a finite state space, $\mathcal A$ is a finite action space, $P(s'| s,a)$ is the transition kernel, $r:\mathcal S\times\mathcal A\to\mathbb R, |r(s,a)| \leq R_{\max}, \forall s\in \mathcal{S}, a\in \mathcal A$ is a bounded reward function, $\gamma\in(0,1)$ is the discount factor, and $\rho_0$ is the initial state distribution.
+A stationary policy is a map $\pi:\mathcal S\to\Delta(\mathcal A)$, where $\Delta(\mathcal A)$ denotes the probability simplex over $\mathcal A$.
+Starting from $s_0\sim\rho_0$, the agent samples $a_t\sim\pi(\cdot| s_t)$ and $s_{t+1}\sim P(\cdot| s_t,a_t)$. The objective is to maximize the expected discounted return
+$J(\pi)
+=
+\mathbb E_{\pi}
+\left[
+\sum_{t=0}^{\infty}
+\gamma^t r(s_t,a_t)
+\right]$.
+For a policy $\pi$, we define the normalized discounted state visitation distribution as
+$d_{\rho_0}^{\pi}(s)
+=
+(1-\gamma)
+\sum_{t=0}^{\infty}
+\gamma^t
+\Pr^\pi(s_t=s| s_0\sim\rho_0)$.
+Let $V^\pi$ and $Q^\pi$ denote the standard value and action-value
+functions \citep{sutton2018reinforcement}
+\begin{align}
+V^\pi(s)&=\mathbb E_\pi\left[\sum_{t=0}^{\infty}\gamma^t r(s_t,a_t)\,\middle|\,s_0=s\right],\\
+Q^\pi(s,a)&=r(s,a)+\gamma\mathbb E_{s'\sim P(\cdot| s,a)}[V^\pi(s')]
+\end{align}
+Define the advantage as
+$A^\pi(s,a)=Q^\pi(s,a)-V^\pi(s)$,
+which satisfies
+$\E_{a\sim\pi(\cdot| s)}
+\left[
+A^\pi(s,a)
+\right]
+=
+0,
+\forall s\in\mathcal S$.
+For any two policies $\pi$ and $\pi'$, the performance-difference identity \citep{DBLP:conf/icml/KakadeL02} gives
+\begin{align}
+J(\pi')-J(\pi)
+=
+\frac{1}{1-\gamma}
+\mathbb E_{
+s\sim d_{\rho_0}^{\pi'},
+a\sim\pi'(\cdot| s)
+}
+\left[
+A^\pi(s,a)
+\right].
+\end{align}
+
+\subsection{Proof of \cref{prop:optimal_policy_induced_shift}}
+\label[appendix]{proof:prop:optimal_policy_induced_shift}
+
+\begin{proof}
+Fix a state $s$ and a candidate logit function $\vz\in\mathcal Z$. Define the
+uncentered logit residual
+\begin{align}
+\vr_k^s(\vz)
+=
+\left(
+r_k^s(a;\vz)
+\right)_{a\in\mathcal A}
+=
+\vz^s
+-
+\vz_k^s
+-
+\eta A^{\pi_k}(s,\cdot).
+\label{eq:proof_uncentered_logit_residual}
+\end{align}
+For this fixed state, the part of
+\cref{eq:policy_shift_ls_with_c} that depends on the
+SDO $c(s)$ is
+\begin{align}
+\ell_s\left(c(s)\right)
+=
+\frac{1}{2}
+\mathbb E_{a\sim\pi_k(\cdot| s)}
+\left[
+\left(
+r_k^s(a;\vz)-c(s)
+\right)^2
+\right].
+\label{eq:proof_statewise_shift_objective}
+\end{align}
+Differentiating with respect to $c(s)$ gives
+\begin{align}
+\frac{
+\partial\ell_s\left(c(s)\right)
+}{
+\partial c(s)
+}
+=
+\mathbb E_{a\sim\pi_k(\cdot| s)}
+\left[
+c(s)-r_k^s(a;\vz)
+\right]
+=
+c(s)
+-
+\mathbb E_{a\sim\pi_k(\cdot| s)}
+\left[
+r_k^s(a;\vz)
+\right].
+\end{align}
+The second derivative is
+$\frac{
+\partial^2\ell_s\left(c(s)\right)
+}{
+\partial c(s)^2
+}
+=
+1,$
+
+so the objective is strictly convex in $c(s)$. Its unique minimizer is
+therefore
+\begin{align}
+c_\vz^\star(s)
+=
+\mathbb E_{a\sim\pi_k(\cdot| s)}
+\left[
+r_k^s(a;\vz)
+\right]
+=
+\mathbb E_{a\sim\pi_k(\cdot| s)}
+\left[
+z^s(a)
+-
+z_k^s(a)
+-
+\eta A^{\pi_k}(s,a)
+\right].
+\label{eq:proof_optimal_policy_shift}
+\end{align}
+
+Then, write the optimal SDO as
+\begin{align}
+c_\vz^\star(s)
+=
+{\vpi_k^s}^\top
+\vr_k^s(\vz).
+\end{align}
+It follows that
+\begin{align}
+\vr_k^s(\vz)
+-
+c_\vz^\star(s)\vone
+=
+\vr_k^s(\vz)
+-
+\vone
+{\vpi_k^s}^\top
+\vr_k^s(\vz)
+=
+\left(
+\mI
+-
+\vone
+{\vpi_k^s}^\top
+\right)
+\vr_k^s(\vz)
+\label{eq:proof_centered_residual}
+\end{align}
+By the state-wise centering property of the advantage,
+${\vpi_k^s}^\top
+A^{\pi_k}(s,\cdot)
+=
+0,$
+\begin{align}
+\left(
+\mI
+-
+\vone
+{\vpi_k^s}^\top
+\right)
+A^{\pi_k}(s,\cdot)
+=
+A^{\pi_k}(s,\cdot).
+\label{eq:proof_centered_advantage}
+\end{align}
+Substituting the definition of
+$\vr_k^s(\vz)$ into
+\cref{eq:proof_centered_residual} consequently gives
+\begin{align}
+&
+\vz^s
+-
+\vz_k^s
+-
+\eta A^{\pi_k}(s,\cdot)
+-
+c_\vz^\star(s)\vone \nonumber\\
+&=
+\vz^s
+-
+\vz_k^s
+-
+\eta A^{\pi_k}(s,\cdot) - \mathbb E_{a\sim\pi_k(\cdot| s)}
+\left[
+z^s(a)
+-
+z_k^s(a)
+-
+\eta A^{\pi_k}(s,a)
+\right] \vone
+\nonumber\\
+&=
+\vz^s
+-
+\vz_k^s
+-\mathbb E_{a\sim\pi_k(\cdot| s)}
+\left[
+z^s(a)
+-
+z_k^s(a)
+\right]\vone
+-
+\eta A^{\pi_k}(s,\cdot).
+\label{eq:proof_fisher_centered_residual}
+\end{align}
+This proves the proposition.
+\end{proof}
+
+\subsection{Proof of \cref{prop:shift_induced_local_geometry}}
+\begin{proof}
+\label[appendix]{proof:shift_induced_local_geometry}
+
+Fix a state $s$ and an arbitrary candidate logit function $\vz\in\mathcal Z$. Recall
+the exact logit residual
+\begin{align}
+\vr_k^s(\vz)
+=
+\left(
+r_k^s(a;\vz)
+\right)_{a\in\mathcal A}
+=
+\vz^s
+-
+\vz_k^s
+-
+\eta A^{\pi_k}(s,\cdot).
+\end{align}
+For any SDO $c(s)\in\mathbb R$, the state-wise
+least-squares objective is
+\begin{align}
+\frac{1}{2}
+\mathbb E_{
+a\sim\pi_k(\cdot| s)
+}
+\left[
+\left(
+r_k^s(a;\vz)
+-
+c(s)
+\right)^2
+\right]
+=
+\frac{1}{2}
+\left(
+\vr_k^s(\vz)
+-
+c(s)\vone
+\right)^\top
+\operatorname{diag}
+\left(
+\vpi_k^s
+\right)
+\left(
+\vr_k^s(\vz)
+-
+c(s)\vone
+\right).
+\label{eq:proof_general_shift_quadratic}
+\end{align}
+
+For the optimal SDO, differentiating
+\cref{eq:proof_general_shift_quadratic} with respect to $c(s)$ gives
+\begin{align}
+0
+=
+-
+\vone^\top
+\operatorname{diag}
+\left(
+\vpi_k^s
+\right)
+\left(
+\vr_k^s(\vz)
+-
+c(s)\vone
+\right)
+=
+-
+{\vpi_k^s}^\top
+\vr_k^s(\vz)
++
+c(s),
+\end{align}
+where
+\begin{align}
+\vone^\top
+\operatorname{diag}
+\left(
+\vpi_k^s
+\right)
+\vone
+=
+\sum_{a\in\mathcal A}
+\pi_k(a| s)
+=
+1.
+\end{align}
+Therefore, the optimal SDO is
+\begin{align}
+c_\vz^\star(s)
+=
+{\vpi_k^s}^\top
+\vr_k^s(\vz).
+\label{eq:proof_optimal_residual_shift}
+\end{align}
+Substituting \cref{eq:proof_optimal_residual_shift} into
+\cref{eq:proof_general_shift_quadratic} yields
+\begin{align}
+\frac{1}{2}
+{\vr_k^s(\vz)}^\top
+\operatorname{diag}
+\left(
+\vpi_k^s
+\right)
+\vr_k^s(\vz)
+-
+\frac{1}{2}
+\left(
+{\vpi_k^s}^\top
+\vr_k^s(\vz)
+\right)^2
+ &=
+\frac{1}{2}
+{\vr_k^s(\vz)}^\top
+\left[
+\operatorname{diag}
+\left(
+\vpi_k^s
+\right)
+-
+\vpi_k^s
+{\vpi_k^s}^\top
+\right]
+\vr_k^s(\vz)
+\nonumber\\&=
+\frac{1}{2}
+{\vr_k^s(\vz)}^\top
+\mF_s
+\vr_k^s(\vz).
+\end{align}
+This proves optimal SDO geometry in \cref{eq:optimal_shift_local_geometry}.
+
+For the zero offset, setting $c(s)=0$ in
+\cref{eq:proof_general_shift_quadratic} gives
+\begin{align}
+\frac{1}{2}
+{\vr_k^s(\vz)}^\top
+\operatorname{diag}
+\left(
+\vpi_k^s
+\right)
+\vr_k^s(\vz).
+\end{align}
+Using
+\begin{align}
+\operatorname{diag}
+\left(
+\vpi_k^s
+\right)
+=
+\mF_s
++
+\vpi_k^s
+{\vpi_k^s}^\top,
+\end{align}
+we obtain
+\begin{align}
+\frac{1}{2}
+{\vr_k^s(\vz)}^\top
+\left[
+\mF_s
++
+\vpi_k^s
+{\vpi_k^s}^\top
+\right]
+\vr_k^s(\vz).
+\end{align}
+This proves zero offset geometry in \cref{eq:optimal_shift_local_geometry}.
+
+For uniform centering, define
+$\mC_{\mathrm{uniform}}
+=
+\mI
+-
+\frac{1}{|\mathcal A|}
+\vone\vone^\top.$
+The uniform centering is
+\begin{align}
+c_{\mathrm{uniform}}(s)
+=
+\frac{1}{|\mathcal A|}
+\sum_{a\in\mathcal A}
+r_k^s(a;\vz).
+\end{align}
+Consequently,
+\begin{align}
+\vr_k^s(\vz)
+-
+c_{\mathrm{uniform}}(s)\vone
+=
+\mC_{\mathrm{uniform}}
+\vr_k^s(\vz).
+\end{align}
+The corresponding state-wise objective is
+\begin{align}
+\frac{1}{2}
+{\vr_k^s(\vz)}^\top
+\mC_{\mathrm{uniform}}^\top
+\operatorname{diag}
+\left(
+\vpi_k^s
+\right)
+\mC_{\mathrm{uniform}}
+\vr_k^s(\vz).
+\label{eq:proof_uniform_centered_quadratic}
+\end{align}
+
+Because $\mC_{\mathrm{uniform}}$ is symmetric, direct expansion gives
+\begin{align}
+&
+\mC_{\mathrm{uniform}}^\top
+\operatorname{diag}
+\left(
+\vpi_k^s
+\right)
+\mC_{\mathrm{uniform}}
+=
+\operatorname{diag}
+\left(
+\vpi_k^s
+\right)
+-
+\vpi_k^s
+\frac{\vone^\top}{|\mathcal A|}
+-
+\frac{\vone}{|\mathcal A|}
+{\vpi_k^s}^\top
++
+\frac{1}{|\mathcal A|^2}
+\vone\vone^\top.
+\label{eq:proof_uniform_metric_expansion}
+\end{align}
+On the other hand,
+\begin{align}
+&
+\mF_s
++
+\left(
+\vpi_k^s
+-
+\frac{1}{|\mathcal A|}\vone
+\right)
+\left(
+\vpi_k^s
+-
+\frac{1}{|\mathcal A|}\vone
+\right)^\top
+\nonumber\\
+&=
+\operatorname{diag}
+\left(
+\vpi_k^s
+\right)
+-
+\vpi_k^s
+{\vpi_k^s}^\top
++
+\vpi_k^s
+{\vpi_k^s}^\top
+-
+\vpi_k^s
+\frac{\vone^\top}{|\mathcal A|}
+-
+\frac{\vone}{|\mathcal A|}
+{\vpi_k^s}^\top
++
+\frac{1}{|\mathcal A|^2}
+\vone\vone^\top
+\nonumber\\
+&=
+\operatorname{diag}
+\left(
+\vpi_k^s
+\right)
+-
+\vpi_k^s
+\frac{\vone^\top}{|\mathcal A|}
+-
+\frac{\vone}{|\mathcal A|}
+{\vpi_k^s}^\top
++
+\frac{1}{|\mathcal A|^2}
+\vone\vone^\top.
+\end{align}
+Comparing this expression with
+\cref{eq:proof_uniform_metric_expansion}, we obtain
+\begin{align}
+\mC_{\mathrm{uniform}}^\top
+\operatorname{diag}
+\left(
+\vpi_k^s
+\right)
+\mC_{\mathrm{uniform}}
+=
+\mF_s
++
+\left(
+\vpi_k^s
+-
+\frac{1}{|\mathcal A|}\vone
+\right)
+\left(
+\vpi_k^s
+-
+\frac{1}{|\mathcal A|}\vone
+\right)^\top.
+\end{align}
+Substituting this identity into
+\cref{eq:proof_uniform_centered_quadratic} yields
+\begin{align}
+\frac{1}{2}
+{\vr_k^s(\vz)}^\top
+\left[
+\mF_s
++
+\left(
+\vpi_k^s
+-
+\frac{1}{|\mathcal A|}\vone
+\right)
+\left(
+\vpi_k^s
+-
+\frac{1}{|\mathcal A|}\vone
+\right)^\top
+\right]
+\vr_k^s(\vz).
+\end{align}
+This proves uniform centering geometry in \cref{eq:optimal_shift_local_geometry}.
+\end{proof}
+
+\subsection{Proof of \cref{thm:smallest_regret_bound}}
+\label[appendix]{app:proof:thm:regret_bound}
+
+\paragraph{Intermediate Lemma}
+To prove \cref{thm:smallest_regret_bound}, we need the following lemma:
+\begin{lemma}[General offset regret inequality]
+\label{lem:general_shift_regret_bound}
+Suppose that \cref{ass:state_action_distribution_transfer} holds.  Let $D_0\coloneq\mathbb E_{s\sim d^\star}\left[D_{\mathrm{KL}}\left(\vpi^{s,\star}\Vert\vpi_0^s\right)\right] \in (0, \infty).$ Recall the bounded reward $|r(s,a)|\leq R_{\max}, \forall s\in \mathcal S, a\in \mathcal A,$ define the advantage bound $|A^{\pi_k}(s,a)|\leq B_A= \frac{2R_{\max}}{1-\gamma},\forall k,s,a$. For any measurable SDOs $c_k:\mathcal S\rightarrow\mathbb R$ with finite $L_2(\mu_k)$ residuals and any fixed $\eta>0$,
+\begin{align}
+\frac{1}{T}\sum_{k=0}^{T-1}\left(J(\pi^\star)-J(\pi_k)\right)
+&\leq\frac{D_0}{(1-\gamma)\eta T}+\frac{\eta B_A^2}{2(1-\gamma)}
++\frac{2\sqrt{C_\mu}}{1-\gamma}\varepsilon_{c,T}.
+\label{eq:proof_general_shift_regret_bound}
+\end{align}
+\end{lemma}
+\begin{proof}
+\label[appendix]{proof:lem:general_shift_regret_bound}
+Recall \cref{eq:optimal_shift_l2_residual}, the definition of $\varepsilon_{k,c_k}^s(a)$ gives
+\begin{align}
+z_{\vtheta_{k+1}}^s(a)-z_{\vtheta_k}^s(a)=\eta\left(A^{\pi_k}(s,a)+\varepsilon_{k,c_k}^s(a)\right)+c_k(s).
+\label{eq:proof_general_shift_logit_decomposition}
+\end{align}
+Because $c_k(s)$ is action independent, it cancels under softmax normalization. Hence
+\begin{align}
+\pi_{k+1}(a| s)=\frac{\pi_k(a| s)\exp\left(\eta[A^{\pi_k}(s,a)+\varepsilon_{k,c_k}^s(a)]\right)}{Z_{k,c_k}(s)},
+\label{eq:proof_general_shift_policy_update}
+\end{align}
+where
+\begin{align}
+Z_{k,c_k}(s)\coloneq\mathbb E_{a\sim\pi_k(\cdot| s)}\left[\exp\left(\eta[A^{\pi_k}(s,a)+\varepsilon_{k,c_k}^s(a)]\right)\right].
+\end{align}
+Also define $Z_k^A(s)\coloneq\mathbb E_{a\sim\pi_k(\cdot| s)}[\exp(\eta A^{\pi_k}(s,a))]$. Comparing \cref{eq:proof_general_shift_policy_update} with the ideal advantage-tilted policy gives
+\begin{align}
+\log Z_{k,c_k}(s)\leq\log Z_k^A(s)+\eta\mathbb E_{a\sim\pi_{k+1}(\cdot| s)}\left[\varepsilon_{k,c_k}^s(a)\right].
+\label{eq:proof_partition_residual_bound}
+\end{align}
+Since the exact advantage has zero mean under $\pi_k(\cdot| s)$ and is bounded by $B_A$, Hoeffding's lemma yields
+\begin{align}
+\log Z_k^A(s)\leq\frac{\eta^2B_A^2}{2}.
+\label{eq:proof_advantage_partition_bound}
+\end{align}
+
+Taking expectation of the log ratio in \cref{eq:proof_general_shift_policy_update} under $\pi^\star(\cdot| s)$ and applying \crefrange{eq:proof_partition_residual_bound}{eq:proof_advantage_partition_bound}
+gives
+\begin{align}
+\mathbb E_{a\sim\pi^\star(\cdot| s)}\left[A^{\pi_k}(s,a)\right]
+&\leq\frac{1}{\eta}\left[D_{\mathrm{KL}}(\vpi^{s,\star}\Vert\vpi_k^s)-D_{\mathrm{KL}}(\vpi^{s,\star}\Vert\vpi_{k+1}^s)\right]+\frac{\eta B_A^2}{2}
+\nonumber\\
+&\quad+\mathbb E_{a\sim\pi_{k+1}(\cdot| s)}\left[\varepsilon_{k,c_k}^s(a)\right]-\mathbb E_{a\sim\pi^\star(\cdot| s)}\left[\varepsilon_{k,c_k}^s(a)\right].
+\label{eq:proof_statewise_comparator_bound}
+\end{align}
+By the performance-difference identity, the last two expectations in \cref{eq:proof_statewise_comparator_bound} are integrated over $d^\star$. \cref{ass:state_action_distribution_transfer} and Cauchy--Schwarz imply
+\begin{align}
+\left|\mathbb E_{s\sim d^\star,\,a\sim\pi_{k+1}(\cdot| s)}\left[\varepsilon_{k,c_k}^s(a)\right]\right|
+&\leq\sqrt{C_\mu}\left\{\mathbb E_{(s,a)\sim\mu_k}\left[\left(\varepsilon_{k,c_k}^s(a)\right)^2\right]\right\}^{1/2},
+\nonumber\\
+\left|\mathbb E_{s\sim d^\star,\,a\sim\pi^\star(\cdot| s)}\left[\varepsilon_{k,c_k}^s(a)\right]\right|
+&\leq\sqrt{C_\mu}\left\{\mathbb E_{(s,a)\sim\mu_k}\left[\left(\varepsilon_{k,c_k}^s(a)\right)^2\right]\right\}^{1/2}.
+\label{eq:proof_two_error_transfers}
+\end{align}
+Summing \cref{eq:proof_statewise_comparator_bound} over $k$, telescoping the KL terms, using \cref{eq:proof_two_error_transfers}, and applying Cauchy--Schwarz across iterations prove \cref{eq:proof_general_shift_regret_bound}.
+\end{proof}
+
+\paragraph{Proof of \cref{thm:smallest_regret_bound}}
+\begin{proof}
+Apply \cref{lem:general_shift_regret_bound} with $c_k(s)=c_{\vz_{\vtheta_{k+1}}}^\star(s)$. The root-mean-square residual in \cref{eq:proof_general_shift_regret_bound} is $\varepsilon_T$ by \cref{eq:average_optimal_shift_l2_error}. With $\eta=\sqrt{2D_0/(B_A^2T)}$,
+\begin{align}
+\frac{D_0}{(1-\gamma)\eta T}+\frac{\eta B_A^2}{2(1-\gamma)}=\frac{B_A\sqrt{2D_0}}{(1-\gamma)\sqrt{T}},
+\end{align}
+which proves the first inequality in \cref{eq:regret_bound_approximation_floor}.
+
+\cref{prop:optimal_policy_induced_shift} and exact advantage centering imply
+\begin{align}
+\mathbb E_{a\sim\pi_k(\cdot| s)}\left[\varepsilon_k^s(a)\right]=0.
+\label{eq:proof_optimal_shift_residual_centering}
+\end{align}
+For any alternative SDO,
+\begin{align}
+\varepsilon_{k,c_k}^s(a)=\varepsilon_k^s(a)+\frac{c_{\vz_{\vtheta_{k+1}}}^\star(s)-c_k(s)}{\eta}.
+\label{eq:proof_general_and_optimal_residual_relation}
+\end{align}
+Expanding the square in \cref{eq:proof_general_and_optimal_residual_relation}, using \cref{eq:proof_optimal_shift_residual_centering}, and averaging over states and iterations prove \cref{eq:regret_bound_approximation_floor}. Hence $\varepsilon_{c,T}\geq\varepsilon_T$.
+\end{proof}
+
+\subsection{Proof of \cref{cor:sdo_rule_comparison}}
+\label[appendix]{app:proof:cor:sdo_rule_comparison}
+
+Throughout, $\mathcal L_k$, $\mathcal L_k^{c}$, $c_\vz^\star$, and $\vz_{k+1}^{c}$ are evaluated at the current logits $\vz_k\in\mathcal Z$, and the minima defining $\vz_{k+1}^{c}$ are assumed to be attained.
+
+\paragraph{Intermediate Lemma}
+\begin{lemma}[SDO-rule decomposition]
+\label{lem:sdo_rule_decomposition}
+For every $\vz_k,\vz\in\mathcal Z$ and every SDO rule $c$,
+\begin{align}
+\mathcal L_k^{c}(\vz)
+=
+\mathcal L_k(\vz)
++
+\frac{1}{2}
+\mathbb E_{s\sim d_k}
+\left[
+\left(
+c_\vz^\star(s)-c_\vz(s)
+\right)^2
+\right].
+\label{eq:sdo_rule_decomposition}
+\end{align}
+\end{lemma}
+\begin{proof}
+Fix a state $s$ and write $r(a)=r_k^s(a;\vz)$, $c^\star=c_\vz^\star(s)$, and $c=c_\vz(s)$. Since both offsets are action independent,
+\begin{align}
+\mathbb E_{a\sim\pi_k(\cdot| s)}\left[\left(r(a)-c\right)^2\right]
+=
+\mathbb E_{a\sim\pi_k(\cdot| s)}\left[\left(r(a)-c^\star\right)^2\right]
++2\left(c^\star-c\right)\mathbb E_{a\sim\pi_k(\cdot| s)}\left[r(a)-c^\star\right]
++\left(c^\star-c\right)^2.
+\end{align}
+By \cref{prop:optimal_policy_induced_shift}, $c^\star=\mathbb E_{a\sim\pi_k(\cdot| s)}[r(a)]$, so the cross term vanishes. Taking expectation over $s\sim d_k$ and multiplying by $\frac{1}{2}$ proves the lemma.
+\end{proof}
+For $c_\vz\equiv0$, the additional term is $\frac{1}{2}\mathbb E_{s\sim d_k}[({\vpi_k^s}^\top\vr_k^s(\vz))^2]$, and for uniform centering it is $\frac{1}{2}\mathbb E_{s\sim d_k}[((\vpi_k^s-|\mathcal A|^{-1}\vone)^\top\vr_k^s(\vz))^2]$, which recover the zero-offset and uniform-centering geometries in \cref{prop:shift_induced_local_geometry}.
+
+\paragraph{Proof of \cref{cor:sdo_rule_comparison}}
+\begin{proof}
+\emph{Ordering of the uniform errors.} Fix $\vz_k\in\mathcal Z$. Because $\mathcal L_k^{c^\star}=\mathcal L_k$, the update $\vz_{k+1}^{c^\star}$ minimizes $\mathcal L_k$ over $\mathcal Z$. Since the additional term in \cref{eq:sdo_rule_decomposition} is nonnegative,
+\begin{align}
+\mathcal L_k\big(\vz_{k+1}^{c^\star}\big)
+\leq
+\mathcal L_k\big(\vz_{k+1}^{c}\big)
+\leq
+\mathcal L_k^{c}\big(\vz_{k+1}^{c}\big).
+\label{eq:proof_sdo_rule_pointwise_chain}
+\end{align}
+Multiplying by $2/\eta^2$ and taking the supremum over $\vz_k\in\mathcal Z$ gives $\bar\varepsilon(c^\star)\leq\bar\varepsilon(c)\leq\bar\varepsilon_{c}(c)$.
+
+\emph{Regret bound.} Fix an SDO rule $c$. Its logit sequence lies in $\mathcal Z$, so \cref{ass:state_action_distribution_transfer} holds along it with constant $C_\mu$. Apply \cref{lem:general_shift_regret_bound} to $\{\pi_k^c\}_{k=0}^{T-1}$ with $c_k(s)=c_{\vz_{k+1}^{c}}^\star(s)$. As in the proof of \cref{thm:smallest_regret_bound}, the residual term equals $\varepsilon_T^c$, where $\mathcal L_k$ is evaluated along this sequence and
+\begin{align}
+\left(\varepsilon_T^c\right)^2
+=
+\frac{2}{\eta^2T}\sum_{k=0}^{T-1}\mathcal L_k\big(\vz_{k+1}^{c}\big)
+\leq
+\bar\varepsilon(c)^2 .
+\end{align}
+With $\eta=\sqrt{2D_0/(B_A^2T)}$, the first two terms in \cref{eq:proof_general_shift_regret_bound} equal $\mathcal C_1T^{-1/2}$, which proves the regret bound in \cref{eq:sdo_rule_regret_bound}.
+
+\emph{Equality under closure.} Suppose that $c_\vz(s)=c(s)$ does not depend on $\vz$ and that $\mathcal Z$ is closed under SDOs, i.e., $\vz+\kappa\vone\in\mathcal Z$ for all $\vz\in\mathcal Z$ and $\kappa:\mathcal S\to\mathbb R$. Fix $\vz_k,\vz\in\mathcal Z$, let $\kappa(s)\coloneq c(s)-c_\vz^\star(s)$, and set $\vz'\coloneq\vz+\kappa\vone$. Then $\vr_k^s(\vz')=\vr_k^s(\vz)+\kappa(s)\vone$ and $c_{\vz'}^\star(s)=c_\vz^\star(s)+\kappa(s)=c(s)$, so $\mathcal L_k(\vz')=\mathcal L_k(\vz)$ and, by \cref{lem:sdo_rule_decomposition}, $\mathcal L_k^{c}(\vz')=\mathcal L_k(\vz)$. Hence $\min_{\vz\in\mathcal Z}\mathcal L_k^{c}\leq\min_{\vz\in\mathcal Z}\mathcal L_k$, while \cref{lem:sdo_rule_decomposition} gives the reverse inequality. Therefore \cref{eq:proof_sdo_rule_pointwise_chain} holds with equality throughout, and taking the supremum over $\vz_k\in\mathcal Z$ shows that $\bar\varepsilon(c^\star)=\bar\varepsilon(c)=\bar\varepsilon_{c}(c)$.
+\end{proof}
+
+\subsection{Theoretical Analysis: Effect of the Top-$K$ approximation}
+\label[appendix]{app:proof:topk_regret_bound}
+We now analyze the effect of the Top-$K$ approximation. Let $\mathcal T_{k,s}^K$ be the $K$ actions with the largest probabilities under $\pi_k(\cdot| s)$, and define
+\begin{align}
+    \alpha_k^K(s)\coloneq\sum_{a\in\mathcal T_{k,s}^K}\pi_k(a| s), \quad c_k^K(s)\coloneqq
+\sum_{a\in\mathcal T_{k,s}^K}
+\frac{\pi_{k}(a| s)}{\alpha_k^K(s)}
+[z_{\vtheta_{k+1}}^s(a)-z_{\vtheta_k}^s(a)].
+\end{align}
+Also define the  root-mean-square centering error relative to the exact optimal SDO along the same realized sequence by
+\begin{align}
+    \Delta_K^2\coloneqq
+\frac{1}{\eta^2T}\sum_{k=0}^{T-1}
+\mathbb E_{s\sim d_k}
+[(c_k^K(s)-c_{\vz_{\vtheta_{k+1}}}^\star(s))^2].
+\end{align}
+
+Write the normalized logit-displacement range \begin{align}\operatorname{rng}_k(s)\coloneqq
+\max_{a\in\mathcal A}
+[z_{\vtheta_{k+1}}^s(a)-z_{\vtheta_k}^s(a)]
+-
+\min_{a\in\mathcal A}
+[z_{\vtheta_{k+1}}^s(a)-z_{\vtheta_k}^s(a)]\end{align}
+Let $\varepsilon_{c^K,T}$ denote the normalized residual $\varepsilon_{c,T}$ evaluated at $c_k=c_k^K$. Then
+\begin{align}
+0\leq\varepsilon_{c^K,T}^2-\varepsilon_T^2=\Delta_K^2
+\leq\frac{1}{T}\sum_{k=0}^{T-1}\mathbb E_{s\sim d_k}\left[\left(1-\alpha_k^K(s)\right)^2\left(\frac{\operatorname{rng}_k(s)}{\eta}\right)^2\right].
+\label{eq:topk_probability_mass_residual}
+\end{align}
+\cref{eq:topk_probability_mass_residual} shows that the omitted probability mass affects the squared normalized residual through $\left(1-\alpha_k^K(s)\right)^2$. Thus, when the normalized logit-displacement range remains controlled, retaining most of the old-policy probability mass makes the additional Top-$K$ residual small.
+
+\begin{corollary}[Average regret with Top-$K$ approximation]
+
+\label{cor:topk_regret_bound}
+Under the conditions of \cref{thm:smallest_regret_bound},
+\begin{align}
+    \frac{1}{T}\sum_{k=0}^{T-1}\left(J(\pi^\star)-J(\pi_k)\right) \leq{\mathcal C_1}T^{-\frac{1}{2}}+\mathcal C_2 \sqrt{\varepsilon_T^2+\Delta_K^2},
+    \label{eq:topk_regret_bound}
+\end{align}
+where $\mathcal C_1\coloneq B_A\sqrt{2D_0}/(1-\gamma)$ and $\mathcal C_2\coloneq 2\sqrt{C_\mu}/(1-\gamma)$.
+\end{corollary}
+Therefore, the Top-$K$ approximation leaves the $\mathcal C_1T^{-1/2}$ optimization term unchanged and affects only the approximation term through $\Delta_K^2$.
+
+\begin{proof}
+Fix $k$ and $s$, and write $\Delta z_k^s(a)\coloneq z_{\vtheta_{k+1}}^s(a)-z_{\vtheta_k}^s(a)$. When $\alpha_k^K(s)<1$, define the mean displacement over the omitted actions by
+\begin{align}
+c_k^{\overline K}(s)\coloneq\sum_{a\notin\mathcal T_{k,s}^K}\frac{\pi_k(a| s)}{1-\alpha_k^K(s)}\Delta z_k^s(a).
+\end{align}
+The exact optimal SDO satisfies
+\begin{align}
+c_{\vz_{\vtheta_{k+1}}}^\star(s)=\alpha_k^K(s)c_k^K(s)+(1-\alpha_k^K(s))c_k^{\overline K}(s).
+\end{align}
+Consequently,
+\begin{align}
+\left|c_k^K(s)-c_{\vz_{\vtheta_{k+1}}}^\star(s)\right|\leq(1-\alpha_k^K(s))\operatorname{rng}_k(s).
+\label{eq:proof_topk_shift_range_bound}
+\end{align}
+The same inequality holds trivially when $\alpha_k^K(s)=1$. Squaring \cref{eq:proof_topk_shift_range_bound}, dividing by $\eta^2$, and averaging over states and iterations prove \cref{eq:topk_probability_mass_residual}.
+
+Taking $c_k=c_k^K$ gives
+\begin{align}
+\frac{1}{T}\sum_{k=0}^{T-1}\mathbb E_{(s,a)\sim\mu_k}\left[\left(\varepsilon_{k,c_k^K}^s(a)\right)^2\right]=\varepsilon_T^2+\Delta_K^2.
+\label{eq:proof_topk_residual_decomposition}
+\end{align}
+Applying \cref{lem:general_shift_regret_bound} with $c_k=c_k^K$ and $\eta=\sqrt{2D_0/(B_A^2T)}$ proves \cref{eq:topk_regret_bound}.
+\end{proof}
+
+
+\section{Experimental Details}
+\label[appendix]{app:B}
+
+\subsection{Details of the Two-State Illustrative Experiment}
+\label[appendix]{app:toy_setup}
+
+\paragraph{MDP specification.}
+We use the two-state MDP of \citet{DBLP:conf/nips/Kakade01} with states $\mathcal S=\{s_i,s_j\}$ and actions $\mathcal A=\{\mathrm{stay},\mathrm{switch}\}$.
+The transition and reward functions are summarized in \cref{tab:toy_mdp}.
+The initial-state distribution is concentrated on $s_i$, with $\rho_0=(1,0)^\top$, and the discount factor is $\gamma=0.95$.
+
+\begin{table}[h]
+\centering
+\small
+\caption{Transition and reward functions of the two-state MDP.}
+\label{tab:toy_mdp}
+\begin{tabular}{cccc}
+\toprule
+State & Action & Next state & Reward \\
+\midrule
+$s_i$ & $\mathrm{stay}$   & $s_i$ & $1$ \\
+$s_i$ & $\mathrm{switch}$ & $s_j$ & $0$ \\
+$s_j$ & $\mathrm{stay}$   & $s_j$ & $2$ \\
+$s_j$ & $\mathrm{switch}$ & $s_i$ & $0$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Policy parameterization and initialization.}
+We use the shared logit map $g(\vtheta)=\vz_\vtheta$ and order the action logits as $(\mathrm{switch},\mathrm{stay})$.
+The switch logit is fixed to zero at both states:
+$\vz_\vtheta^{s_i}
+=
+\begin{bmatrix}
+0\\
+\theta_1
+\end{bmatrix},
+\vz_\vtheta^{s_j}
+=
+\begin{bmatrix}
+0\\
+\theta_2+\beta\theta_1^2
+\end{bmatrix},
+\beta=1.$
+The stay logit therefore equals the stay-versus-switch log-odds,
+$z_\vtheta^s(\mathrm{stay})
+=
+\log\frac{\pi_\vtheta(\mathrm{stay}| s)}{\pi_\vtheta(\mathrm{switch}|s)},$
+and the action probabilities are
+$\pi_\vtheta(\mathrm{stay}| s)
+=\sigma\!\left(z_\vtheta^s(\mathrm{stay})\right),
+\pi_\vtheta(\mathrm{switch}| s)
+=1-\sigma\!\left(z_\vtheta^s(\mathrm{stay})\right),$
+where $\sigma(u)=(1+\exp(-u))^{-1}$.
+The Jacobian of the two stay logits with respect to the shared parameters is
+$\mJ_\vtheta
+=
+\frac{\partial}{\partial\vtheta^\top}
+\begin{bmatrix}
+z_\vtheta^{s_i}(\mathrm{stay})\\
+z_\vtheta^{s_j}(\mathrm{stay})
+\end{bmatrix}
+=
+\begin{bmatrix}
+1 & 0\\
+2\beta\theta_1 & 1
+\end{bmatrix}.$
+
+All methods start from the same stay probabilities,
+$\pi_{\vtheta_0}(\mathrm{stay}| s_i)=0.75,
+\qquad
+\pi_{\vtheta_0}(\mathrm{stay}| s_j)=0.25.$
+The initial stay logits and parameters are therefore
+\begin{align}
+\begin{bmatrix}
+z_{\vtheta_0}^{s_i}(\mathrm{stay})\\
+z_{\vtheta_0}^{s_j}(\mathrm{stay})
+\end{bmatrix}
+=
+\begin{bmatrix}
+\log 3\\
+-\log 3
+\end{bmatrix},
+\qquad
+\vtheta_0
+=
+\begin{bmatrix}
+\log 3\\
+-\log 3-\beta(\log 3)^2
+\end{bmatrix}.
+\label{eq:app_toy_initialization}
+\end{align}
+
+\paragraph{Exact policy evaluation.}
+All policy quantities are computed analytically without trajectory sampling.
+For the current policy $\pi_{\vtheta_k}$, we construct
+\begin{align}
+[\mP_{\pi_{\vtheta_k}}]_{s,s'}
+=\sum_{a\in\mathcal A}\pi_{\vtheta_k}(a| s)P(s'| s,a),\quad
+r_{\pi_{\vtheta_k}}(s)
+=\sum_{a\in\mathcal A}\pi_{\vtheta_k}(a| s)r(s,a).
+\end{align}
+The value function, action-value function, normalized discounted state-visitation distribution, and return are then evaluated as
+\begin{align}
+&V^{\pi_{\vtheta_k}}
+=(\mI-\gamma\mP_{\pi_{\vtheta_k}})^{-1}r_{\pi_{\vtheta_k}},\quad
+Q^{\pi_{\vtheta_k}}(s,a)
+=r(s,a)+\gamma\sum_{s'\in\mathcal S}P(s'| s,a)V^{\pi_{\vtheta_k}}(s'),
+\\
+&\left(d_{\rho_0}^{\pi_{\vtheta_k}}\right)^\top
+=(1-\gamma)\rho_0^\top(\mI-\gamma\mP_{\pi_{\vtheta_k}})^{-1},
+\qquad J(\pi_{\vtheta_k})
+=\rho_0^\top V^{\pi_{\vtheta_k}}.
+\end{align}
+Thus, all reported learning curves are deterministic and do not require averaging over random seeds.
+
+\paragraph{Common quantities used by the updates.}
+Each method evaluates the following quantities under its own current policy.
+Define the action-value difference and state-wise Fisher weight as
+\begin{align}
+\Delta Q^{\pi_{\vtheta_k}}(s)
+&=Q^{\pi_{\vtheta_k}}(s,\mathrm{stay})-Q^{\pi_{\vtheta_k}}(s,\mathrm{switch}),\,
+w_{s,k}
+=d_{\rho_0}^{\pi_{\vtheta_k}}(s)
+\pi_{\vtheta_k}(\mathrm{stay}| s)
+\pi_{\vtheta_k}(\mathrm{switch}| s).
+\end{align}
+We collect them into
+$\Delta\mathbf Q^{\pi_{\vtheta_k}}
+=
+\begin{bmatrix}
+\Delta Q^{\pi_{\vtheta_k}}(s_i)\\
+\Delta Q^{\pi_{\vtheta_k}}(s_j)
+\end{bmatrix},
+\mW_k=\operatorname{diag}(w_{s_i,k},w_{s_j,k}).$
+The parameter-space policy-gradient direction, with the global factor $1/(1-\gamma)$ absorbed into the learning rate, is
+\begin{align}
+(1-\gamma)\left.\nabla_\vtheta J(\pi_\vtheta)\right|_{\vtheta=\vtheta_k}
+=
+\mJ_{\vtheta_k}^\top\mW_k\Delta\mathbf Q^{\pi_{\vtheta_k}}.
+\label{eq:app_toy_pg_direction}
+\end{align}
+
+\paragraph{Vanilla policy gradient.}
+Vanilla PG updates the shared parameters using
+\begin{align}
+\vtheta_{k+1}^{\mathrm{PG}}
+=
+\vtheta_k^{\mathrm{PG}}
++\alpha_{\mathrm{PG}}
+\mJ_{\vtheta_k^{\mathrm{PG}}}^\top\mW_k
+\Delta\mathbf Q^{\pi_{\vtheta_k^{\mathrm{PG}}}},
+\qquad
+\alpha_{\mathrm{PG}}=0.7.
+\label{eq:app_toy_pg_update}
+\end{align}
+
+\paragraph{Natural policy gradient.}
+The exact parameter-space Fisher matrix is
+\begin{align}
+\mF_{\vtheta_k}
+=
+\mJ_{\vtheta_k}^\top\mW_k\mJ_{\vtheta_k}.
+\label{eq:app_toy_parameter_fisher}
+\end{align}
+NPG uses the damped update
+\begin{align}
+\vtheta_{k+1}^{\mathrm{NPG}}
+=
+\vtheta_k^{\mathrm{NPG}}
++\eta\left(\mF_{\vtheta_k^{\mathrm{NPG}}}+\lambda\mI\right)^{-1}
+\mJ_{\vtheta_k^{\mathrm{NPG}}}^\top\mW_k
+\Delta\mathbf Q^{\pi_{\vtheta_k^{\mathrm{NPG}}}},
+\label{eq:app_toy_npg_update}
+\end{align}
+where $\eta=0.25$ and $\lambda=10^{-10}$.
+Both the gradient and Fisher matrix are computed exactly.
+
+\paragraph{Exact \method.}
+With the switch logits fixed to zero, the ideal state-wise PMD target is represented by the stay-logit vector
+\begin{align}
+\vt_k
+=
+\begin{bmatrix}
+z_{\vtheta_k}^{s_i}(\mathrm{stay})\\
+z_{\vtheta_k}^{s_j}(\mathrm{stay})
+\end{bmatrix}
++\eta\Delta\mathbf Q^{\pi_{\vtheta_k}},
+\qquad
+\eta=0.25.
+\label{eq:app_toy_target}
+\end{align}
+This parameterization can realize any pair of stay logits.
+Exact \method therefore matches the target using
+\begin{align}
+\theta_{1,k+1}^{\mathrm{exact}}
+=t_k(s_i),
+\qquad
+\theta_{2,k+1}^{\mathrm{exact}}
+=t_k(s_j)-\beta\left(\theta_{1,k+1}^{\mathrm{exact}}\right)^2.
+\label{eq:app_toy_exact_pi_pg}
+\end{align}
+Thus, the exact curve is obtained from the analytic inverse rather than from running a large number of inner optimization steps.
+
+\paragraph{Approximate \method.}
+For binary policies, profiling out the optimal SDO reduces the \method objective to the weighted regression problem
+\begin{align}
+\mathcal L_k(\vtheta)
+=
+\frac12\sum_{s\in\mathcal S}
+w_{s,k}\left(z_\vtheta^s(\mathrm{stay})-t_k(s)\right)^2.
+\label{eq:app_toy_approximate_loss}
+\end{align}
+Both $\mW_k$ and $\vt_k$ are fixed at their values under $\pi_{\vtheta_k}$.
+Starting from $\vtheta_k^{(0)}=\vtheta_k$, each inner full-batch gradient-descent step is
+\begin{align}
+\vtheta_k^{(m+1)}
+=
+\vtheta_k^{(m)}
+-\alpha_{\mathrm{inner}}
+\mJ_{\vtheta_k^{(m)}}^\top\mW_k
+\begin{bmatrix}
+z_{\vtheta_k^{(m)}}^{s_i}(\mathrm{stay})-t_k(s_i)\\
+z_{\vtheta_k^{(m)}}^{s_j}(\mathrm{stay})-t_k(s_j)
+\end{bmatrix}.
+\label{eq:app_toy_inner_update}
+\end{align}
+where $\alpha_{\mathrm{inner}}$ is the learning rate of the inner loop optimization. After $M\in\{50,200\}$ inner steps, the outer policy parameters are updated as $\vtheta_{k+1}=\vtheta_k^{(M)}$.
+
+\subsection{Shared actor-critic implementation for Atari and Procgen}
+\label[appendix]{app:vision_implementation}
+To examine the stability of~\method under different neural network
+architectures, the Atari experiments use the Nature CNN architecture of
+\citet{DBLP:journals/nature/MnihKSRVBGRFOPB15}, whereas the Procgen
+experiments use the IMPALA-style ResNet architecture \citep{DBLP:conf/icml/EspeholtSMSMWDF18}. The raw episodic return in Atari and Procgen is converted into the human-normalized score \citep[HNS]{DBLP:journals/nature/MnihKSRVBGRFOPB15} and the min--max normalized score \citep{cobbe2020leveragingproceduralgenerationbenchmark}.
+We report the interquartile mean (IQM), arithmetic mean, and median. The IQM averages the middle $50\%$ of the environment-level scores.
+
+\paragraph{Atari architecture.}
+For the Atari experiments, all algorithms use the same
+CNN architecture. Each observation is converted to a
+grayscale image of size $84\times84$ and stacked over four consecutive
+frames, resulting in an input tensor of size $4\times84\times84$. The
+feature extractor consists of three convolutional layers:
+a $32$-channel $8\times8$ convolution with stride $4$, a $64$-channel
+$4\times4$ convolution with stride $2$, and a $64$-channel $3\times3$
+convolution with stride $1$, with a ReLU activation after each layer. The
+resulting feature map is flattened to a $3136$-dimensional vector and
+projected to a shared $512$-dimensional representation through a linear
+layer followed by ReLU. No additional policy or value MLP is used. The
+shared representation is directly mapped to the action logits and the
+scalar value prediction through separate output heads.
+
+\paragraph{Atari Human-Normalized Score.}
+For Atari, the raw episodic return is converted into the human-normalized score \citep{DBLP:journals/nature/MnihKSRVBGRFOPB15},
+$\operatorname{HNS}
+=
+100
+\times
+\frac{
+R_{\mathrm{agent}}-R_{\mathrm{random}}
+}{
+R_{\mathrm{human}}-R_{\mathrm{random}}
+},$  where $R_{\mathrm{random}}$ and $R_{\mathrm{human}}$ are the reference scores of random and human policies.
+
+\paragraph{Procgen architecture.}
+For the Procgen experiments, all algorithms use the same IMPALA-style
+residual CNN architecture \citep{DBLP:conf/icml/EspeholtSMSMWDF18}. Each observation is an RGB image of size
+$64\times64$ and is stacked over four consecutive frames, resulting in an
+input tensor of size $12\times64\times64$. The feature extractor consists
+of three convolutional stages with channel sizes $16$, $32$, and $32$.
+Each stage begins with a $3\times3$ convolution with stride $1$ and padding
+$1$, followed by a $3\times3$ max-pooling layer with stride $2$ and two
+residual blocks. Each residual block contains two $3\times3$ convolutions
+with stride $1$ and padding $1$, with ReLU activations and an identity skip
+connection. For a $64\times64$ input, the three stages produce a feature map
+of size $32\times7\times7$, which is flattened to a $1568$-dimensional
+vector and projected to a shared $256$-dimensional representation through
+a linear layer followed by ReLU. No additional policy or value MLP is used.
+The shared representation is directly mapped to the action logits and the
+scalar value prediction through separate output heads.
+
+\paragraph{Procgen Min--Max Normalized Score.}
+For Procgen, we convert the episodic return into the min--max normalized score: $R_{\mathrm{norm}}
+=
+100
+\times
+\frac{
+R_{\mathrm{agent}}-R_{\text{low}}
+}{
+R_{\text{high}}-R_{\text{low}}
+},$ where $R_{\text{low}}$ and $R_{\text{high}}$ are the per-environment reference constants
+from \citet{cobbe2020leveragingproceduralgenerationbenchmark}. For both benchmarks, we report the interquartile mean (IQM), arithmetic mean, and median across environments.
+\paragraph{Experiment Setup.}
+For each algorithm and environment, we run 5 independent trials with
+different random seeds on Atari and Procgen, and report the mean
+performance together with the corresponding variability across seeds.
+All compared algorithms use the
+same environment preprocessing, neural-network architecture, rollout
+collection procedure, and evaluation protocol within each domain.
+The shared actor--critic implementation of \method is summarized in \cref{algo:shared}.
+\paragraph{Hardware.}
+Each Atari and Procgen run uses a single NVIDIA L40S GPU.
+
+\begin{algorithm}[t]
+    \caption{Shared actor--critic implementation of \method}
+    \label{algo:shared}
+    \begin{algorithmic}[1]
+        \Require Initial shared-encoder parameters $\omega_0$, actor-head parameters $\vtheta_0$, and critic-head parameters $\phi_0$; target-logit scale $\eta$; value coefficient $c_v$; entropy coefficient $c_{\mathrm{ent}}$.
+
+        \For{$k=0,1,2,\ldots$}
+
+            \State Roll out $\pi_{\omega_k,\vtheta_k}$ to collect
+            $\mathcal D_k=\{(s_i,a_i,r_i,s_i')\}_{i=1}^N$.
+
+            \State For every sampled state $s_i$, store the old-policy logits
+            $\vz_{\omega_k,\vtheta_k}^{s_i}$, action probabilities
+            $\vpi_{\omega_k,\vtheta_k}^{s_i}$, and value prediction
+            $V_{\omega_k,\phi_k}(s_i)$.
+
+            \State Estimate advantages $\{\widehat A_i\}_{i=1}^N$ and value
+            targets $\{\widehat R_i\}_{i=1}^N$ using the stored old-policy
+            value predictions.
+
+            \State Initialize the parameters used for fitting as
+            $(\omega,\vtheta,\phi)\gets(\omega_k,\vtheta_k,\phi_k)$.
+
+            \For{each minibatch $\mathcal B\subseteq\mathcal D_k$}
+
+                \State For every $s_t$ in $\mathcal B$, compute the optimal shift
+                \begin{align*}
+                c^\star(s_t;\omega,\vtheta,\omega_k,\vtheta_k)
+                =
+                \sum_{b\in\mathcal A}
+                \pi_{\omega_k,\vtheta_k}(b| s_t)
+                \left[
+                z_{\omega,\vtheta}^{s_t}(b)
+                -
+                z_{\omega_k,\vtheta_k}^{s_t}(b)
+                \right].
+                \end{align*}
+
+                \State Compute the actor loss
+                \begin{align*}
+                \mathcal L_{\mathrm{actor}}
+                =
+                \frac{1}{2|\mathcal B|}
+                \sum_{t\in\mathcal B}
+                \left[
+                z_{\omega,\vtheta}^{s_t}(a_t)
+                -
+                z_{\omega_k,\vtheta_k}^{s_t}(a_t)
+                -
+                c^\star(s_t;\omega,\vtheta,\omega_k,\vtheta_k)
+                -
+                \eta\widehat A_t
+                \right]^2.
+                \end{align*}
+
+                \State Compute the critic loss
+                \begin{align*}
+                \mathcal L_V
+                =
+                \frac{1}{2|\mathcal B|}
+                \sum_{t\in\mathcal B}
+                \left[
+                V_{\omega,\phi}(s_t)-\widehat R_t
+                \right]^2.
+                \end{align*}
+
+                \State Compute the minibatch policy entropy
+                \begin{align*}
+                \mathcal H_{\mathcal B}
+                =
+                -\frac{1}{|\mathcal B|}
+                \sum_{t\in\mathcal B}
+                \sum_{b\in\mathcal A}
+                \pi_{\omega,\vtheta}(b| s_t)
+                \log\pi_{\omega,\vtheta}(b| s_t).
+                \end{align*}
+
+                \State Update $(\omega,\vtheta,\phi)$ by descending
+                $\mathcal L_{\mathrm{actor}}+c_v\mathcal L_V-c_{\mathrm{ent}}\mathcal H_{\mathcal B}$.
+
+            \EndFor
+
+            \State Set
+            $(\omega_{k+1},\vtheta_{k+1},\phi_{k+1})
+            \gets(\omega,\vtheta,\phi)$.
+
+        \EndFor
+    \end{algorithmic}
+\end{algorithm}
+\label[appendix]{app:experimental_hyperparameters}
+
+\begin{table*}[h]
+\centering
+\caption{
+Shared experimental settings for All algorithms in Atari and Procgen.
+}
+\label{tab:shared_hyperparameters}
+\small
+\setlength{\tabcolsep}{8pt}
+\renewcommand{\arraystretch}{1.12}
+\begin{tabular}{lcc}
+\toprule
+Hyperparameter & Atari & Procgen \\
+\midrule
+
+Total environment steps
+& $30{,}000{,}000$
+& $25{,}000{,}000$
+\\
+Number of parallel environments
+& 8
+& 32
+\\
+Rollout length per environment
+& 128
+& 256
+\\
+Samples collected per rollout
+& 1,024
+& 8,192
+\\
+Discount factor $\gamma$
+& 0.99
+& 0.999
+\\
+GAE parameter $\lambda$
+& 0.95
+& 0.95
+\\
+Frame stack
+& 4
+& 4
+\\
+Training levels
+& n/a
+& 100
+\\
+Evaluation levels
+& n/a
+& 100
+\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table*}[h]
+\centering
+\caption{\method hyperparameters for Atari and Procgen.}
+\label{tab:pinpg_hyperparameters}
+\small
+\setlength{\tabcolsep}{8pt}
+\renewcommand{\arraystretch}{1.12}
+\begin{tabular}{lcc}
+\toprule
+Hyperparameter & Atari & Procgen \\
+\midrule
+Batch size
+& 256
+& 256
+\\
+Update epochs
+& 1
+& 1
+\\
+Learning rate
+& $2.5\times10^{-4}$
+& $2.5\times10^{-4}$
+\\
+Entropy coefficient
+& 0.01
+& 0.01
+\\
+Value-loss coefficient
+& 0.5
+& 0.5
+\\
+Maximum gradient norm
+& 0.5
+& 0.5
+\\
+Optimizer
+& Adam
+& Adam
+\\
+Target-logit scale $\eta$
+& 1.0
+& 1.0
+\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table*}[h]
+\centering
+\caption{PPO hyperparameters for Atari and Procgen.}
+\label{tab:ppo_hyperparameters}
+\small
+\setlength{\tabcolsep}{8pt}
+\renewcommand{\arraystretch}{1.12}
+\begin{tabular}{lcc}
+\toprule
+Hyperparameter & Atari & Procgen \\
+\midrule
+Batch size
+& 256
+& 256
+\\
+PPO epochs
+& 4
+& 3
+\\
+Learning rate
+& $2.5\times10^{-4}$
+& $5\times10^{-4}$
+\\
+Entropy coefficient
+& 0.01
+& 0.01
+\\
+Value-loss coefficient
+& 0.5
+& 0.5
+\\
+Maximum gradient norm
+& 0.5
+& 0.5
+\\
+Optimizer
+& Adam
+& Adam
+\\
+Clipping range
+& 0.1
+& 0.2
+\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table*}[h]
+\centering
+\caption{ACKTR hyperparameters for Atari and Procgen.}
+\label{tab:acktr_hyperparameters}
+\small
+\setlength{\tabcolsep}{8pt}
+\renewcommand{\arraystretch}{1.12}
+\begin{tabular}{lcc}
+\toprule
+Hyperparameter & Atari & Procgen \\
+\midrule
+Batch size
+& 1024
+& 1024
+\\
+Actor learning rate
+& $7\times10^{-4}$
+& $1\times10^{-3}$
+\\
+Entropy coefficient
+& 0.01
+& 0.01
+\\
+Value-loss coefficient
+& 0.5
+& 0.5
+\\
+Maximum gradient norm
+& 0.5
+& 0.5
+\\
+Optimizer
+& K-FAC
+& K-FAC
+\\
+K-FAC momentum
+& 0.9
+& 0.9
+\\
+K-FAC damping
+& 0.003
+& 0.01
+\\
+K-FAC exponential moving average
+& 0.95
+& 0.95
+\\
+Covariance update frequency
+& 1
+& 1
+\\
+Inverse update frequency
+& 20
+& 20
+\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table*}[h]
+\centering
+\caption{V-MPO hyperparameters for Atari and Procgen.}
+\label{tab:vmpo_hyperparameters}
+\small
+\setlength{\tabcolsep}{8pt}
+\renewcommand{\arraystretch}{1.12}
+\begin{tabular}{lcc}
+\toprule
+Hyperparameter & Atari & Procgen \\
+\midrule
+Batch size
+& 256
+& 1024
+\\
+V-MPO update epochs
+& 4
+& 4
+\\
+Learning rate
+& $1\times10^{-4}$
+& $1\times 10^{-4}$
+\\
+Entropy coefficient
+& 0
+& 0
+\\
+Value-loss coefficient
+& 0.5
+& 0.5
+\\
+Maximum gradient norm
+& 0.5
+& 0.5
+\\
+Optimizer
+& Adam
+& Adam
+\\
+Top-$k$ fraction
+& 0.5
+& 0.5
+\\
+KL constraint for temperature
+$\epsilon_{\eta}$
+& 0.01
+& 0.02
+\\
+KL constraint for policy update
+$\epsilon_{\alpha}$
+& 0.002
+& 0.01
+\\
+Initial temperature $\eta$
+& 0.5
+& 1.0
+\\
+Initial KL multiplier $\alpha$
+& 0.5
+& 5.0
+\\
+Dual learning rate
+& $3\times10^{-5}$
+& $3\times10^{-5}$
+\\
+Target-network update interval
+& 10
+& 1
+\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table*}[h]
+\centering
+\caption{MDPO hyperparameters for Atari and Procgen.}
+\label{tab:mdpo_hyperparameters}
+\small
+\setlength{\tabcolsep}{8pt}
+\renewcommand{\arraystretch}{1.12}
+\begin{tabular}{lcc}
+\toprule
+Hyperparameter & Atari & Procgen \\
+\midrule
+Batch size
+& 256
+& 1024
+\\
+update epochs
+& 4
+& 4
+\\
+Learning rate
+& $1\times10^{-4}$
+& $1\times10^{-4}$
+\\
+Entropy coefficient
+& 0.0
+& 0.0
+\\
+Value-loss coefficient
+& 0.5
+& 0.5
+\\
+Maximum gradient norm
+& 0.5
+& 0.5
+\\
+Optimizer
+& Adam
+& Adam
+\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\clearpage
+
+\subsection{Implementation for LLM post-training}
+Our LLM experiments use the \texttt{verl} framework, the open-source
+implementation of HybridFlow
+\citep{sheng2024hybridflow}, and implement \method within its
+established and empirically stable on-policy post-training pipelines rather
+than attempting to reproduce idealized condition of the theory. In each paired
+comparison, we retain the standard rollout, advantage-estimation, and
+minibatch-optimization designs of PPO with GAE for RLHF and of PPO with GAE or
+GRPO with group-relative advantages for RLVR, replacing only the actor
+objective
+\citep{DBLP:journals/corr/SchulmanWDRK17,shao2024deepseekmathpushinglimitsmathematical}.
+
+\label[appendix]{app:llm_implementation}
+\begin{algorithm}[h]
+    \caption{Top-$K$ \method}
+    \label{algo:topk_psnpg}
+    \begin{algorithmic}[1]
+        \Require Initial actor parameters $\vtheta$; optional critic parameters $\phi$; Top-$K$ size $K$; step size $\eta$.
+
+        \For{iteration $k = 0,1,2,\ldots$}
+
+            \State Rollout $\pi_k$ to collect trajectories
+            $\{(s_i,a_i,r_i,s'_i,\log\pi_k(a_i| s_i))\}_{i=1}^N.$
+
+            \State Estimate advantages $\{\widehat A_i\}$.
+            \Comment{Use GRPO or GAE}
+            \If{a critic is used}
+                \State Estimate value targets $\{\widehat R_i\}$.
+            \EndIf
+
+            \State For each sampled state-action pair $(s_i,a_i)$, store the old-policy Top-$K$ support:
+            \[
+            \mathcal T_i^K
+            =
+            \operatorname{TopK}\!\left(\vpi_k^{s_i}, K\right).
+            \]
+
+            \For{each actor minibatch $\mathcal B$}
+
+                \State Compute the Top-$K$ approximated logit residual
+                \[
+                \delta_t^K = z_\vtheta^{s_t}(a_t) - z_{\vtheta_k}^{s_t}(a_t) - \sum_{b\in\mathcal T_t^K}
+                 \frac{
+                \pi_k(b| s_t)
+                }{
+                \sum_{j\in\mathcal T_t^K}
+                \pi_k(j| s_t)
+                }
+                \left[
+                z_\vtheta^{s_t}(b)
+                -
+                z_{\vtheta_k}^{s_t}(b)
+                \right]
+                -
+                \eta\widehat A_t.
+                \]
+
+               \State Compute the actor loss:
+                \[
+                \mathcal L_\pi
+                =
+                \frac{1}{2|\mathcal B|}
+                \sum_{t\in\mathcal B}
+                \left(
+                \delta_t^K
+                \right)^2.
+                \]
+
+                \State Update actor parameters $\vtheta$ by descending $\mathcal L_\pi$.
+            \EndFor
+
+            \If{a critic is used}
+                    \State Update critic parameters $\phi.$
+            \EndIf
+
+        \EndFor
+    \end{algorithmic}
+\end{algorithm}
+
+\paragraph{Experiment setup for RLVR.}
+For the RLVR experiments, we use four instruction-tuned models:
+Qwen2.5-3B-Instruct and Qwen2.5-7B-Instruct
+\citep{DBLP:journals/corr/abs-2412-15115}, as well as Llama-3.2-3B-Instruct and
+Llama-3.1-8B-Instruct \citep{DBLP:journals/corr/abs-2407-21783}. We evaluate the
+post-trained models on MATH-500 \citep{DBLP:conf/iclr/LightmanKBEBLLS24}, a hard subset of
+MATH \citep{DBLP:conf/nips/HendrycksBKABTS21}, GSM8K
+\citep{DBLP:journals/corr/abs-2110-14168}, GSM-P1 and GSM-P2
+\citep{DBLP:conf/iclr/MirzadehASTBF25}, GPQA \citep{DBLP:journals/corr/abs-2311-12022},
+AMC 2023 \citep{DBLP:journals/corr/abs-2409-12122}, MMLU-Pro
+\citep{wang2024mmluprorobustchallengingmultitask}, and HotpotQA
+\citep{DBLP:conf/emnlp/Yang0ZBCSM18}.
+
+\paragraph{Hyperparameter selection.}
+We select hyperparameters on Llama-3.2-3B and use them unchanged for the other models. This is done separately for RLVR with GRPO advantages, RLVR with PPO advantages, and RLHF. In each case, the baseline keeps the standard clip range of $0.2$ and its actor learning rate is chosen from $\{10^{-5}, 10^{-6}\}$. \method uses the learning rate selected for the baseline and searches only $\eta \in \{1, 5, 10\}$, which gives two configurations for the baseline and three for \method. The selected step size is $\eta = 5$ with GRPO advantages and $\eta = 1$ with PPO advantages and in RLHF (\cref{tab:llm_posttraining_shared_hyperparameters}). For RLVR, configurations are compared by validation accuracy on the fixed 10\% subset of MATH-500 and for RLHF by the training reward. For every run we report the checkpoint at the end of training, without any checkpoint selection.
+
+\paragraph{Hardware.}
+All RLHF and RLVR experiments use NVIDIA H200 GPUs.
+Each run uses one GPU for Qwen2.5-3B-Instruct and Llama-3.2-3B-Instruct, two GPUs for Qwen2.5-7B-Instruct and Llama-3.1-8B-Instruct.
+
+\begin{table*}[h]
+\centering
+\caption{
+Large language model post-training configurations for RLHF and RLVR.
+}
+\label{tab:llm_posttraining_shared_hyperparameters}
+\footnotesize
+\renewcommand{\arraystretch}{1.13}
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{
+    p{0.22\textwidth}
+    p{0.33\textwidth}
+    p{0.33\textwidth}
+}
+\toprule
+Configuration & RLHF & RLVR \\
+\midrule
+Training data
+&
+\texttt{full\_hh\_rlhf} \citep{DBLP:journals/corr/abs-2204-05862}
+&
+6,000 MATH \citep{DBLP:conf/nips/HendrycksBKABTS21}
+$+$ 1,500 GSM8K \citep{DBLP:journals/corr/abs-2110-14168}
+\\
+Reward model
+&
+\shortstack[l]{
+\texttt{Skywork/Skywork-Reward-V2-}\\
+\texttt{Llama-3.2-3B}
+}
+&
+-
+\\
+Maximum prompt length
+&
+128
+&
+2,048
+\\
+
+Maximum response length
+&
+128
+&
+2,048
+\\
+
+Global prompt batch size
+&
+32
+&
+64
+\\
+Prompt minibatch size
+&
+8
+&
+16
+\\
+
+PPO epochs
+&
+1
+&
+1
+\\
+Optimizer
+&
+AdamW ($\beta_1=0.9,\beta_2=0.999$)
+&
+AdamW ($\beta_1=0.9,\beta_2=0.999$)
+\\
+
+Actor learning rate
+&
+$1\times10^{-6}$
+&
+$1\times10^{-6}$
+\\
+
+Critic learning rate
+&
+$1\times10^{-5}$
+&
+$1\times10^{-5}$ (PPO Adv.)
+\\
+Weight decay
+&
+0
+&
+0
+\\
+Discount factor $\gamma$
+&
+1.0
+&
+1.0
+\\
+
+GAE parameter $\lambda$
+&
+1.0
+&
+1.0 (PPO Adv.)
+\\
+
+Random seed
+&
+42
+&41, 42, 43
+\\
+
+Loss aggregation
+&
+\texttt{token-mean}
+&
+\texttt{token-mean}
+\\
+Temperature
+&
+1.0
+&
+1.0
+\\
+ top-$p$
+ &
+ 1.0
+ &
+ 1.0
+ \\
+ top-$k$
+ &
+ -1
+ &
+-1
+\\
+Group Size
+&
+1
+&
+8 (GRPO Adv.) / 1 (PPO Adv.)
+\\
+Actor KL loss coefficient
+&
+0.0
+&
+0.0
+\\
+PPO clip range (PPO / GRPO)
+&
+0.2
+&
+0.2
+\\
+\method $\eta$
+&
+1.0
+&
+5.0 (GRPO Adv.) / 1.0 (PPO Adv.)
+\\
+\method $K$
+&
+64
+&
+64
+\\
+\bottomrule
+\end{tabular}
+\end{table*}
+\clearpage
+
+\paragraph{Answer extraction.}\label{app:answer_extraction}
+The original scorer for GPQA \citep{DBLP:journals/corr/abs-2311-12022}, MMLU-Pro \citep{wang2024mmluprorobustchallengingmultitask}, and HotpotQA \citep{DBLP:conf/emnlp/Yang0ZBCSM18} accepts an answer only in the required output format, so a response that gives the answer in another format is scored as incorrect. The permissive scorer also extracts answers given in other formats, and leaves the mathematical benchmarks unchanged. The General Avg. in \cref{tab:latest-all-models} uses the permissive scorer and counts HotpotQA once, as the mean of EM and F1. \cref{tab:rlvr_general} reports the per-task scores with the permissive scorer, and \cref{tab:llm_general_original_scorer} reports the same runs with the original scorer.
+
+\begin{table}[h]
+\centering
+\providecommand{\seedstd}[1]{$^{\pm #1}$}
+\scriptsize
+\setlength{\tabcolsep}{6pt}
+\renewcommand{\arraystretch}{0.96}
+\begin{tabular}{@{}lllcccccc@{}}
+\toprule
+Model & Adv. & Method & GPQA & \shortstack{MMLU\\Pro} & \shortstack{HotpotQA\\EM} & \shortstack{HotpotQA\\F1} & \shortstack{Avg.\\(3 tasks)} & \shortstack{Avg.\\(4 scores)} \\
+\midrule
+\multirow{5}{*}{Llama-3.2-3B} & Base & Base & 17.38 & 25.21 & 20.26 & 28.01 & 22.24 & 22.72 \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{PPO} & PPO & 22.53\seedstd{4.16} & \textbf{28.77}\seedstd{2.46} & 11.14\seedstd{8.11} & 14.75\seedstd{10.70} & 21.41\seedstd{4.28} & 19.29\seedstd{5.54} \\
+  & & \method & \textbf{23.02}\seedstd{3.31} & 28.15\seedstd{1.69} & \textbf{18.91}\seedstd{2.56} & \textbf{25.02}\seedstd{3.59} & \textbf{24.38}\seedstd{0.63} & \textbf{23.78}\seedstd{0.32} \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{GRPO} & GRPO & 15.24\seedstd{5.30} & 31.45\seedstd{3.45} & 13.61\seedstd{7.05} & 18.43\seedstd{9.11} & 20.91\seedstd{5.19} & 19.69\seedstd{5.87} \\
+ & & \method & \textbf{16.61}\seedstd{7.08} & \textbf{31.87}\seedstd{1.06} & \textbf{21.57}\seedstd{6.48} & \textbf{29.49}\seedstd{9.87} & \textbf{24.67}\seedstd{3.26} & \textbf{24.88}\seedstd{4.16} \\
+\midrule
+\multirow{5}{*}{Llama-3.1-8B} & Base & Base & 24.83 & 34.46 & 45.34 & 58.60 & 37.09 & 40.81 \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{PPO} & PPO & 26.13\seedstd{0.21} & \textbf{37.01}\seedstd{0.29} & 45.45\seedstd{0.28} & 58.73\seedstd{0.36} & 38.41\seedstd{0.26} & 41.83\seedstd{0.27} \\
+ & & \method & \textbf{26.41}\seedstd{0.59} & 36.72\seedstd{0.05} & \textbf{45.98}\seedstd{0.24} & \textbf{59.44}\seedstd{0.33} & \textbf{38.61}\seedstd{0.23} & \textbf{42.14}\seedstd{0.23} \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{GRPO} & GRPO & \textbf{26.24}\seedstd{0.31} & 38.35\seedstd{0.25} & 46.15\seedstd{0.15} & 59.66\seedstd{0.25} & 39.16\seedstd{0.16} & 42.60\seedstd{0.12} \\
+ & & \method & 26.09\seedstd{0.54} & \textbf{38.57}\seedstd{0.12} & \textbf{46.32}\seedstd{0.28} & \textbf{59.93}\seedstd{0.39} & \textbf{39.26}\seedstd{0.22} & \textbf{42.73}\seedstd{0.24} \\
+\midrule
+\multirow{5}{*}{Qwen2.5-3B} & Base & Base & 27.82 & 37.62 & 27.36 & 34.27 & 32.09 & 31.77 \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{PPO} & PPO & 29.00\seedstd{0.27} & \textbf{37.88}\seedstd{0.04} & 26.50\seedstd{1.33} & 33.25\seedstd{1.76} & 32.25\seedstd{0.41} & 31.66\seedstd{0.69} \\
+ & & \method & \textbf{29.48}\seedstd{0.60} & 37.87\seedstd{0.08} & \textbf{27.21}\seedstd{0.44} & \textbf{34.17}\seedstd{0.58} & \textbf{32.68}\seedstd{0.32} & \textbf{32.18}\seedstd{0.35} \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{GRPO} & GRPO & 29.12\seedstd{0.57} & 39.98\seedstd{0.81} & 19.16\seedstd{7.97} & 23.66\seedstd{9.99} & 30.17\seedstd{2.91} & 27.98\seedstd{4.43} \\
+ & & \method & \textbf{29.56}\seedstd{0.20} & \textbf{40.43}\seedstd{0.64} & \textbf{37.54}\seedstd{6.68} & \textbf{47.58}\seedstd{8.72} & \textbf{37.51}\seedstd{2.52} & \textbf{38.78}\seedstd{3.81} \\
+\midrule
+\multirow{5}{*}{Qwen2.5-7B} & Base & Base & 32.73 & 41.50 & 49.04 & 62.42 & 43.32 & 46.42 \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{PPO} & PPO & 32.87\seedstd{0.85} & 41.57\seedstd{0.44} & \textbf{49.16}\seedstd{0.07} & \textbf{62.53}\seedstd{0.06} & 43.43\seedstd{0.37} & 46.53\seedstd{0.28} \\
+ & & \method & \textbf{33.37}\seedstd{0.94} & \textbf{41.81}\seedstd{0.24} & 49.09\seedstd{0.06} & 62.46\seedstd{0.06} & \textbf{43.65}\seedstd{0.39} & \textbf{46.68}\seedstd{0.30} \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{GRPO} & GRPO & \textbf{33.00}\seedstd{0.15} & 41.12\seedstd{0.12} & \textbf{49.19}\seedstd{0.04} & \textbf{62.56}\seedstd{0.06} & \textbf{43.33}\seedstd{0.04} & \textbf{46.47}\seedstd{0.04} \\
+ & & \method & 32.03\seedstd{0.76} & \textbf{41.78}\seedstd{0.02} & 49.15\seedstd{0.05} & 62.53\seedstd{0.04} & 43.22\seedstd{0.27} & 46.37\seedstd{0.21} \\
+\bottomrule
+\end{tabular}
+\caption{Per-task general capabilities of the RLVR runs with the original answer extraction. Avg. (3 tasks) is the General Avg. which counts HotpotQA once as the mean of EM and F1, and Avg. (4 scores) is the mean of the four columns. Entries follow \cref{tab:latest-all-models}.}
+\label{tab:llm_general_original_scorer}
+\end{table}
+
+\cref{tab:llm_missing_answer_rate} reports how often each extractor finds no answer.
+
+\begin{table}[ht]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{5pt}
+\renewcommand{\arraystretch}{0.96}
+\begin{tabular}{@{}lllcccccc@{}}
+\toprule
+Model & Adv. & Method & \multicolumn{2}{c}{GPQA} & \multicolumn{2}{c}{MMLU-Pro} & \multicolumn{2}{c}{HotpotQA} \\
+\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}
+ & & & Original & Permissive & Original & Permissive & Original & Permissive \\
+\midrule
+\multirow{5}{*}{Llama-3.2-3B} & Base & Base & 41.3 & 30.7 & 28.1 & 18.5 & 45.7 & 2.3 \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{PPO} & PPO & 23.7 & 8.6 & 22.1 & 6.4 & 72.2 & 1.9 \\
+ & & \method & 23.6 & 6.6 & 19.2 & 6.9 & 55.3 & 1.7 \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{GRPO} & GRPO & 48.4 & 7.2 & 16.7 & 4.5 & 62.2 & 7.1 \\
+ & & \method & 44.9 & 10.9 & 19.1 & 9.7 & 45.8 & 5.9 \\
+\midrule
+\multirow{5}{*}{Llama-3.1-8B} & Base & Base & 19.8 & 13.5 & 21.7 & 16.7 & 10.6 & 0.8 \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{PPO} & PPO & 16.5 & 9.1 & 17.9 & 13.2 & 10.3 & 0.7 \\
+ & & \method & 16.7 & 9.4 & 18.1 & 13.3 & 9.3 & 0.6 \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{GRPO} & GRPO & 17.4 & 9.1 & 16.9 & 11.9 & 9.0 & 0.5 \\
+ & & \method & 17.2 & 8.9 & 16.0 & 11.3 & 8.8 & 0.5 \\
+\midrule
+\multirow{5}{*}{Qwen2.5-3B} & Base & Base & 0.4 & 0.4 & 5.9 & 3.8 & 42.0 & 0.6 \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{PPO} & PPO & 0.5 & 0.5 & 6.2 & 4.3 & 43.0 & 0.5 \\
+ & & \method & 0.4 & 0.4 & 6.0 & 4.0 & 41.5 & 0.5 \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{GRPO} & GRPO & 2.2 & 1.3 & 8.5 & 7.4 & 60.1 & 0.6 \\
+ & & \method & 1.6 & 1.0 & 7.0 & 5.2 & 25.3 & 2.0 \\
+\midrule
+\multirow{5}{*}{Qwen2.5-7B} & Base & Base & 1.4 & 0.4 & 2.5 & 0.3 & 1.0 & 0.6 \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{PPO} & PPO & 2.5 & 0.8 & 1.9 & 0.3 & 1.2 & 0.7 \\
+ & & \method & 1.9 & 0.5 & 1.9 & 0.3 & 1.0 & 0.7 \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{GRPO} & GRPO & 3.5 & 1.0 & 2.4 & 0.3 & 1.2 & 0.7 \\
+ & & \method & 3.8 & 1.0 & 2.2 & 0.3 & 1.2 & 0.7 \\
+\bottomrule
+\end{tabular}
+\caption{Share of responses (\%) in which the answer extractor finds no answer, for the original and the permissive extractor, averaged over three training seeds (Base is evaluated once). Such responses are scored as incorrect under both extractors.}
+\label{tab:llm_missing_answer_rate}
+\end{table}
+
+\clearpage
+\paragraph{Computational cost.}
+\Cref{tab:rlvr_efficiency_ppo,tab:rlvr_efficiency_grpo} report the computational cost of the RLVR runs in \cref{tab:latest-all-models} (seed $42$) with PPO and GRPO advantages, respectively, with each pair of methods trained on the same hardware. Relative to the corresponding baseline, \method increases the total wall-clock time by $1.4\%$--$8.3\%$ and the average per-step training time by $3.0\%$--$9.6\%$, and reduces the training throughput by $2.0\%$--$9.9\%$.
+
+\begin{table*}[h]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.13}
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{
+    p{0.24\textwidth}
+    p{0.12\textwidth}
+    p{0.16\textwidth}
+    p{0.16\textwidth}
+    p{0.18\textwidth}
+}
+\toprule
+Model & Method & \shortstack{Total Time\\(h)}
+& \shortstack{Step Time\\(s)}
+& \shortstack{Throughput\\(tokens/s/GPU)} \\
+\midrule
+Llama-3.2-3B & PPO   & 9.59 & 22.47 & 1,548 \\
+             & LOCAL & 9.82 & 24.62 & 1,442 \\
+\midrule
+Llama-3.1-8B & PPO   & 6.41 & 35.78 & 587 \\
+             & LOCAL & 6.71 & 38.15 & 560 \\
+\midrule
+Qwen2.5-3B   & PPO   & 4.39 & 27.58 & 1,634 \\
+             & LOCAL & 4.45 & 29.36 & 1,541 \\
+\midrule
+Qwen2.5-7B   & PPO   & 4.70 & 30.36 & 735 \\
+             & LOCAL & 4.84 & 31.27 & 720 \\
+\bottomrule
+\end{tabular}
+\caption{Training efficiency with PPO advantages. Llama-3.2-3B and Qwen2.5-3B are trained on a single NVIDIA H200 GPU, and Llama-3.1-8B and Qwen2.5-7B on two NVIDIA H200 GPUs.}
+\label{tab:rlvr_efficiency_ppo}
+\end{table*}
+
+\begin{table*}[h]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.13}
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{
+    p{0.24\textwidth}
+    p{0.12\textwidth}
+    p{0.16\textwidth}
+    p{0.16\textwidth}
+    p{0.18\textwidth}
+}
+\toprule
+Model & Method & \shortstack{Total Time\\(h)}
+& \shortstack{Step Time\\(s)}
+& \shortstack{Throughput\\(tokens/s/GPU)} \\
+\midrule
+Llama-3.2-3B & GRPO  & 12.27 & 66.36 & 4,756 \\
+             & LOCAL & 12.82 & 72.75 & 4,286 \\
+\midrule
+Llama-3.1-8B & GRPO  & 11.23 & 72.83 & 2,257 \\
+             & LOCAL & 11.83 & 78.48 & 2,087 \\
+\midrule
+Qwen2.5-3B   & GRPO  & 10.31 & 75.45 & 4,603 \\
+             & LOCAL & 11.17 & 82.37 & 4,364 \\
+\midrule
+Qwen2.5-7B   & GRPO  & 10.33 & 75.24 & 2,351 \\
+             & LOCAL & 11.13 & 81.31 & 2,187 \\
+\bottomrule
+\end{tabular}
+\caption{Training efficiency with GRPO advantages. Llama-3.2-3B and Qwen2.5-3B are trained on a single NVIDIA H200 GPU, and Llama-3.1-8B and Qwen2.5-7B on two NVIDIA H200 GPUs.}
+\label{tab:rlvr_efficiency_grpo}
+\end{table*}
+
+\clearpage
+\section{Additional Results}
+\label[appendix]{app:C}
+
+\subsection{Atari Games}
+\cref{fig:atari_learning_curve} and \cref{fig:atari_learning_curve2} presents the evaluation reward throughout training for 57 Atari environments. The solid curves show the mean performance over 5 random seeds, while the shaded regions indicate the standard deviation across seeds. \cref{tab:atari_env_hns_sorted} presents HNS for each environment, sorted by \method.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=1.0\linewidth]{img_new/atari_eval_split_part1.pdf}
+    \caption{Evaluation reward vs. Environment steps of 57 Atari games (Part 1).}
+    \label{fig:atari_learning_curve}
+\end{figure}
+
+\clearpage
+\begin{figure}
+    \centering
+    \includegraphics[width=1.0\linewidth]{img_new/atari_eval_split_part2.pdf}
+    \caption{Evaluation reward vs. Environment steps of 57 Atari games (Part 2).}
+    \label{fig:atari_learning_curve2}
+\end{figure}
+
+\clearpage
+\begin{table}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{2.2pt}
+\renewcommand{\arraystretch}{0.93}
+\caption{Per-environment human-normalized scores (Human score: 100), sorted by \method. Each entry reports the mean, with the sample standard deviation across distinct seeds shown as a superscript.}
+\label{tab:atari_env_hns_sorted}
+\begin{tabular}{lrrrrr}
+\toprule
+Environment & \method & PPO & ACKTR & V-MPO & MDPO \\
+\midrule
+VideoPinball & $\mathbf{19560.80}^{\pm 8594.37}$ & $645.07^{\pm 766.07}$ & $1169.67^{\pm 367.95}$ & $942.02^{\pm 468.19}$ & $2202.94^{\pm 1003.00}$ \\
+DemonAttack & $\mathbf{5736.70}^{\pm 184.43}$ & $1058.23^{\pm 398.99}$ & $2167.81^{\pm 648.73}$ & $45.91^{\pm 27.12}$ & $4648.66^{\pm 478.21}$ \\
+Atlantis & $5485.91^{\pm 322.58}$ & $5219.97^{\pm 316.59}$ & $5783.59^{\pm 230.87}$ & $5529.59^{\pm 321.74}$ & $\mathbf{5979.30}^{\pm 34.55}$ \\
+Breakout & $\mathbf{1857.29}^{\pm 426.46}$ & $1112.04^{\pm 189.58}$ & $365.71^{\pm 118.88}$ & $227.00^{\pm 96.68}$ & $803.94^{\pm 168.08}$ \\
+Assault & $\mathbf{1606.22}^{\pm 846.55}$ & $695.26^{\pm 166.97}$ & $826.06^{\pm 672.19}$ & $228.23^{\pm 56.82}$ & $289.15^{\pm 25.06}$ \\
+UpNDown & $1591.72^{\pm 1357.00}$ & $\mathbf{1913.65}^{\pm 431.62}$ & $811.43^{\pm 1100.71}$ & $1275.78^{\pm 443.77}$ & $774.75^{\pm 1094.18}$ \\
+Phoenix & $\mathbf{1047.34}^{\pm 361.46}$ & $352.55^{\pm 40.29}$ & $175.76^{\pm 27.38}$ & $71.85^{\pm 31.84}$ & $426.58^{\pm 313.73}$ \\
+Boxing & $\mathbf{817.50}^{\pm 8.74}$ & $778.61^{\pm 18.57}$ & $367.00^{\pm 411.90}$ & $767.33^{\pm 63.89}$ & $816.11^{\pm 16.67}$ \\
+Gopher & $\mathbf{810.52}^{\pm 1251.24}$ & $33.21^{\pm 5.33}$ & $29.90^{\pm 5.56}$ & $28.44^{\pm 21.52}$ & $86.49^{\pm 85.19}$ \\
+StarGunner & $\mathbf{765.76}^{\pm 66.08}$ & $558.72^{\pm 43.54}$ & $435.18^{\pm 62.59}$ & $73.35^{\pm 20.71}$ & $565.54^{\pm 19.79}$ \\
+DoubleDunk & $746.97^{\pm 62.47}$ & $648.48^{\pm 145.33}$ & $769.70^{\pm 17.50}$ & $769.70^{\pm 17.50}$ & $\mathbf{812.12}^{\pm 10.50}$ \\
+Defender & $\mathbf{739.18}^{\pm 802.27}$ & $310.03^{\pm 40.64}$ & $170.82^{\pm 148.90}$ & $119.46^{\pm 126.62}$ & $465.84^{\pm 300.19}$ \\
+Krull & $647.04^{\pm 55.49}$ & $819.19^{\pm 54.43}$ & $\mathbf{889.64}^{\pm 31.04}$ & $619.40^{\pm 54.56}$ & $650.52^{\pm 131.99}$ \\
+CrazyClimber & $447.70^{\pm 75.87}$ & $416.26^{\pm 48.05}$ & $257.37^{\pm 195.48}$ & $273.98^{\pm 188.19}$ & $\mathbf{498.01}^{\pm 31.37}$ \\
+RoadRunner & $446.55^{\pm 10.70}$ & $\mathbf{570.52}^{\pm 21.80}$ & $254.04^{\pm 80.32}$ & $336.99^{\pm 84.52}$ & $290.10^{\pm 138.01}$ \\
+TimePilot & $355.29^{\pm 119.01}$ & $101.37^{\pm 67.00}$ & $94.63^{\pm 43.13}$ & $264.51^{\pm 216.84}$ & $\mathbf{503.97}^{\pm 172.10}$ \\
+Jamesbond & $285.24^{\pm 109.45}$ & $281.96^{\pm 46.83}$ & $399.93^{\pm 143.54}$ & $144.27^{\pm 58.51}$ & $\mathbf{2144.87}^{\pm 2482.48}$ \\
+Kangaroo & $251.63^{\pm 144.78}$ & $\mathbf{373.16}^{\pm 107.55}$ & $88.90^{\pm 36.83}$ & $47.94^{\pm 9.87}$ & $89.44^{\pm 90.52}$ \\
+FishingDerby & $\mathbf{237.26}^{\pm 8.59}$ & $205.66^{\pm 6.96}$ & $149.43^{\pm 40.93}$ & $-9.62^{\pm 4.79}$ & $220.57^{\pm 0.38}$ \\
+Robotank & $229.04^{\pm 24.68}$ & $120.79^{\pm 61.18}$ & $213.57^{\pm 78.98}$ & $107.04^{\pm 12.97}$ & $\mathbf{247.42}^{\pm 110.35}$ \\
+Asterix & $\mathbf{215.72}^{\pm 53.27}$ & $56.42^{\pm 6.91}$ & $38.01^{\pm 20.26}$ & $41.21^{\pm 10.50}$ & $93.13^{\pm 41.46}$ \\
+YarsRevenge & $\mathbf{184.29}^{\pm 14.31}$ & $167.47^{\pm 17.54}$ & $110.79^{\pm 10.61}$ & $49.75^{\pm 16.14}$ & $179.32^{\pm 17.37}$ \\
+Enduro & $\mathbf{178.19}^{\pm 21.07}$ & $90.75^{\pm 16.99}$ & $42.53^{\pm 49.04}$ & $3.39^{\pm 4.85}$ & $114.06^{\pm 48.55}$ \\
+BankHeist & $\mathbf{158.94}^{\pm 6.34}$ & $103.40^{\pm 68.57}$ & $80.06^{\pm 62.44}$ & $2.19^{\pm 2.31}$ & $74.59^{\pm 74.93}$ \\
+Tutankham & $\mathbf{158.57}^{\pm 23.77}$ & $106.50^{\pm 49.26}$ & $121.17^{\pm 14.87}$ & $68.35^{\pm 12.16}$ & $46.22^{\pm 46.81}$ \\
+Qbert & $\mathbf{146.58}^{\pm 21.35}$ & $136.08^{\pm 10.50}$ & $116.19^{\pm 28.73}$ & $27.67^{\pm 6.88}$ & $31.75^{\pm 2.45}$ \\
+WizardOfWor & $144.44^{\pm 44.44}$ & $140.27^{\pm 38.61}$ & $79.16^{\pm 26.14}$ & $86.19^{\pm 51.22}$ & $\mathbf{192.14}^{\pm 14.92}$ \\
+SpaceInvaders & $\mathbf{142.74}^{\pm 12.05}$ & $55.75^{\pm 8.41}$ & $41.58^{\pm 6.66}$ & $30.65^{\pm 8.41}$ & $38.58^{\pm 20.68}$ \\
+KungFuMaster & $141.53^{\pm 18.95}$ & $118.27^{\pm 18.30}$ & $85.53^{\pm 37.41}$ & $100.89^{\pm 32.26}$ & $\mathbf{195.03}^{\pm 22.46}$ \\
+Zaxxon & $\mathbf{138.58}^{\pm 9.28}$ & $123.27^{\pm 34.89}$ & $86.48^{\pm 32.30}$ & $-0.36^{\pm 0.00}$ & $10.80^{\pm 18.39}$ \\
+Pong & $\mathbf{117.73}^{\pm 0.34}$ & $114.31^{\pm 3.21}$ & $101.31^{\pm 26.49}$ & $106.73^{\pm 10.42}$ & $106.14^{\pm 18.32}$ \\
+Hero & $\mathbf{115.80}^{\pm 5.09}$ & $110.77^{\pm 6.44}$ & $77.14^{\pm 44.20}$ & $8.15^{\pm 9.86}$ & $20.40^{\pm 11.51}$ \\
+ChopperCommand & $\mathbf{107.79}^{\pm 38.73}$ & $48.18^{\pm 11.07}$ & $40.94^{\pm 11.92}$ & $77.80^{\pm 41.96}$ & $66.94^{\pm 28.68}$ \\
+Freeway & $90.14^{\pm 50.39}$ & $72.30^{\pm 1.76}$ & $54.73^{\pm 36.52}$ & $57.09^{\pm 31.93}$ & $\mathbf{109.68}^{\pm 1.86}$ \\
+Riverraid & $\mathbf{79.23}^{\pm 18.53}$ & $53.97^{\pm 10.12}$ & $10.42^{\pm 1.54}$ & $16.55^{\pm 13.70}$ & $31.80^{\pm 17.27}$ \\
+Tennis & $77.55^{\pm 71.78}$ & $93.03^{\pm 50.30}$ & $35.48^{\pm 35.71}$ & $117.42^{\pm 66.36}$ & $\mathbf{147.10}^{\pm 0.00}$ \\
+BattleZone & $71.04^{\pm 14.37}$ & $65.72^{\pm 17.44}$ & $49.14^{\pm 7.52}$ & $34.50^{\pm 31.36}$ & $\mathbf{91.13}^{\pm 4.51}$ \\
+Berzerk & $\mathbf{59.16}^{\pm 14.28}$ & $45.09^{\pm 10.41}$ & $25.92^{\pm 13.32}$ & $21.81^{\pm 3.96}$ & $51.86^{\pm 33.40}$ \\
+Amidar & $\mathbf{58.40}^{\pm 8.83}$ & $36.38^{\pm 16.20}$ & $8.84^{\pm 3.54}$ & $7.92^{\pm 3.33}$ & $5.51^{\pm 3.22}$ \\
+IceHockey & $54.96^{\pm 4.08}$ & $60.12^{\pm 2.81}$ & $58.26^{\pm 6.56}$ & $50.21^{\pm 30.14}$ & $\mathbf{71.07}^{\pm 0.83}$ \\
+NameThisGame & $54.48^{\pm 9.80}$ & $55.47^{\pm 6.43}$ & $\mathbf{118.97}^{\pm 16.62}$ & $33.84^{\pm 21.95}$ & $52.61^{\pm 4.91}$ \\
+Surround & $\mathbf{47.03}^{\pm 22.77}$ & $40.85^{\pm 14.86}$ & $25.21^{\pm 28.59}$ & $25.58^{\pm 18.85}$ & $24.44^{\pm 22.48}$ \\
+MsPacman & $\mathbf{42.49}^{\pm 14.93}$ & $35.48^{\pm 7.75}$ & $18.71^{\pm 12.25}$ & $28.39^{\pm 8.24}$ & $28.57^{\pm 2.33}$ \\
+BeamRider & $33.58^{\pm 9.79}$ & $22.84^{\pm 8.74}$ & $9.63^{\pm 17.84}$ & $8.61^{\pm 5.08}$ & $\mathbf{33.70}^{\pm 6.32}$ \\
+Centipede & $\mathbf{33.19}^{\pm 7.88}$ & $26.52^{\pm 10.96}$ & $12.05^{\pm 7.35}$ & $-6.93^{\pm 9.89}$ & $17.07^{\pm 10.40}$ \\
+Alien & $\mathbf{24.93}^{\pm 4.45}$ & $14.45^{\pm 3.27}$ & $-3.30^{\pm \text{0.00}}$ & $13.93^{\pm 7.30}$ & $18.19^{\pm 5.24}$ \\
+Gravitar & $15.32^{\pm 2.39}$ & $\mathbf{50.14}^{\pm 19.74}$ & $4.07^{\pm 1.27}$ & $20.59^{\pm 10.22}$ & $24.97^{\pm 7.16}$ \\
+Bowling & $13.24^{\pm 2.80}$ & $30.56^{\pm 2.10}$ & $7.09^{\pm 0.87}$ & $\mathbf{33.98}^{\pm 8.81}$ & $5.16^{\pm 0.25}$ \\
+Solaris & $\mathbf{10.21}^{\pm 3.48}$ & $3.49^{\pm 4.00}$ & $4.72^{\pm 5.80}$ & $-2.73^{\pm 5.98}$ & $3.88^{\pm 8.73}$ \\
+Asteroids & $5.22^{\pm 0.81}$ & $1.48^{\pm 0.61}$ & $2.70^{\pm 0.31}$ & $1.14^{\pm 0.44}$ & $\mathbf{5.89}^{\pm 4.12}$ \\
+Frostbite & $5.21^{\pm 0.55}$ & $\mathbf{57.29}^{\pm 103.48}$ & $24.01^{\pm 37.24}$ & $12.98^{\pm 16.37}$ & $4.70^{\pm 0.57}$ \\
+Pitfall & $\mathbf{3.43}^{\pm 0.00}$ & $3.00^{\pm 0.85}$ & $3.18^{\pm 0.50}$ & $\mathbf{3.43}^{\pm 0.00}$ & $\mathbf{3.43}^{\pm 0.00}$ \\
+Seaquest & $\mathbf{3.36}^{\pm 1.16}$ & $2.01^{\pm 0.04}$ & $2.62^{\pm 1.00}$ & $1.98^{\pm 0.07}$ & $2.08^{\pm 0.06}$ \\
+PrivateEye & $\mathbf{0.27}^{\pm 0.34}$ & $0.10^{\pm 0.01}$ & $-0.01^{\pm 0.05}$ & $0.00^{\pm 0.07}$ & $0.06^{\pm 0.08}$ \\
+MontezumaRevenge & $\mathbf{0.00}^{\pm 0.00}$ & $\mathbf{0.00}^{\pm 0.00}$ & $\mathbf{0.00}^{\pm 0.00}$ & $\mathbf{0.00}^{\pm 0.00}$ & $\mathbf{0.00}^{\pm 0.00}$ \\
+Venture & $0.00^{\pm 0.00}$ & $\mathbf{2.81}^{\pm 5.61}$ & $0.00^{\pm 0.00}$ & $0.00^{\pm 0.00}$ & $0.00^{\pm 0.00}$ \\
+Skiing & $-59.99^{\pm 82.23}$ & $\mathbf{22.78}^{\pm 30.04}$ & $3.79^{\pm 5.99}$ & $-18.87^{\pm 94.95}$ & $-101.10^{\pm 0.00}$ \\
+\bottomrule
+\end{tabular}
+\begin{minipage}{0.99\linewidth}
+\vspace{2pt}\scriptsize
+\end{minipage}
+\end{table}
+
+\clearpage
+\begin{table}[t]
+\centering
+\begin{tabular}{lccc}
+\toprule
+& \multicolumn{3}{c}{Atari HNS (55 environments)} \\
+\cmidrule(lr){2-4}
+Algorithm
+& \shortstack{IQM\\{\scriptsize($\pm$ bootstrap SE)}}
+& \shortstack{Mean\\{\scriptsize($\pm$ seed SD)}}
+& \shortstack{Median\\{\scriptsize($\pm$ bootstrap SE)}}\\
+\midrule
+\method
+& $\textbf{137.15}^{\pm 4.00}$
+& $\textbf{472.14}^{\pm 18.74}$
+& $\textbf{138.58}^{\pm 6.81}$ \\
+V-MPO
+& $45.15^{\pm 2.07}$
+& $217.40^{\pm 11.32}$
+& $34.50^{\pm 3.64}$ \\
+ACKTR
+& $73.56^{\pm 3.65}$
+& $285.78^{\pm 15.10}$
+& $77.14^{\pm 7.24}$ \\
+PPO
+& $104.19^{\pm 2.67}$
+& $321.89^{\pm 19.86}$
+& $93.03^{\pm 9.33}$ \\
+MDPO
+& $102.76^{\pm 4.64}$
+& $400.51^{\pm 67.63}$
+& $74.59^{\pm 7.07}$ \\
+\bottomrule
+\end{tabular}
+\caption{Aggregate Atari human-normalized scores (Human score: 100)
+over $55$ environments, excluding VideoPinball and Gopher.}
+\label{tab:atari_without_videopinball_gopher}
+\end{table}
+
+\subsection{Procgen}
+\cref{fig:procgen_learning_curve} presents the evaluation reward throughout training for all evaluated Procgen environments. Each agent is trained on a fixed set of $100$ levels and evaluated on the same $100$ levels, so the curves report sample efficiency of methods. The solid curves show the mean performance over 5 random seeds, while the shaded regions indicate the standard deviation across seeds.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=1.0\linewidth]{img_new/procgen_all_envs_eval_reward_25m_with_mdpo.pdf}
+    \caption{Evaluation reward on 100 levels vs. environment steps for all $16$ Procgen games.}
+    \label{fig:procgen_learning_curve}
+\end{figure}
+
+\clearpage
+
+\subsection{Additional Results for SDO ablation on Atari Games}
+\label[appendix]{app:atari_shift_ablation}
+
+We examine how the choice of SDO affects finite-sample
+target fitting in Atari. For both advantage and $Q$-value targets, we compare
+zero offset, uniform centering, and the optimized SDO $c_{\vz_\vtheta}^\star(s)$. At the
+policy-space level, these SDOs represent the same exact state-wise softmax
+update. Under shared nonlinear function approximation, however, they define
+different fitting targets and can lead to different optimization behavior.
+
+\begin{figure*}[h]
+    \centering
+    \includegraphics[width=\textwidth]{img_new/pinpg_atari_ablation_A.pdf}
+    \caption{\textbf{SDO ablation with advantage-based
+    targets on Atari.}
+    Rows correspond to Breakout, Qbert, and Seaquest. Columns report evaluation
+    reward, gradient norm and fitting loss on logarithmic scales, policy
+    entropy, and KL divergence during training. In the KL column, triangular markers denote values
+    clipped at the displayed upper limit, while the grayscale strips report the
+    rate of $+\infty$ KL values; darker cells indicate higher rates, and the
+    percentages on the right summarize the corresponding rates. The optimal
+    SDO $c_{\vz_\vtheta}^\star(s)$ produces more stable gradients and losses, avoids entropy
+    collapse, and achieves the highest evaluation reward in all three
+    environments.}
+    \label{fig:atari_ablation_advantage}
+\end{figure*}
+
+\paragraph{Advantage-based targets.}
+As shown in \cref{fig:atari_ablation_advantage}, in Breakout and Qbert, zero offset and uniform centering are associated
+with rapidly increasing gradient norms and losses, early entropy collapse, and
+little reward improvement. In Seaquest, the three variants initially improve
+at similar rates, but the zero offset and uniform centering regress after their entropy
+decreases, whereas $c_{\vz_\vtheta}^\star(s)$ retains nonzero entropy and continues improving.
+Moreover, the reported $+\infty$ KL rate is zero for $c_{\vz_\vtheta}^\star(s)$ in all three
+environments, compared with rates between $49.6\%$ and $63.2\%$ for zero offset and uniform centering.
+
+\begin{figure*}[h]
+    \centering
+    \includegraphics[width=\textwidth]{img_new/pinpg_atari_ablation_Q.pdf}
+    \caption{\textbf{SDO ablation with $Q$-value targets
+    on Atari.}
+    Rows correspond to Breakout, Qbert, and Seaquest, and the columns follow
+    \cref{fig:atari_ablation_advantage}. The $Q$-value target with zero offset
+    is exactly the negative-entropy instance of AMPO. Compared with zero offset
+    and uniform centering, the optimal SDO $c_{\vz_\vtheta}^\star(s)$ consistently produces
+    smaller gradient norms and fitting losses, maintains higher policy entropy,
+    and achieves the highest evaluation reward. It also keeps the KL close to
+    zero and has a zero reported $+\infty$ KL rate in all three environments.}
+    \label{fig:atari_ablation_q}
+\end{figure*}
+
+\paragraph{$Q$-value targets.} As shown in \cref{fig:atari_ablation_q},
+the effect of the SDO is more pronounced for $Q$-value targets because the state-value component introduces an additional action-independent, state-dependent offset.
+Concretely, for a
+minibatch $\mathcal B$, the implementation minimizes the actor objective
+\begin{equation}
+    \mathcal L_{\mathrm{actor}}^{Q}(\vtheta)
+    =
+    \frac{1}{2|\mathcal B|}
+    \sum_{t\in\mathcal B}
+    \left(
+        \Delta z_{\vtheta}^{s_t}(a_t)
+        - c_{\vz_\vtheta}(s_t)
+        - \eta\,\widetilde Q_t^\lambda
+    \right)^2
+    -
+    \frac{c_{\mathrm{ent}}}{|\mathcal B|}
+    \sum_{t\in\mathcal B}
+    \mathcal H\!\left(\pi_{\vtheta}(\cdot| s_t)\right),
+    \label{eq:q_target_objective}
+\end{equation}
+where
+$\Delta z_\vtheta^s(a)
+    = z_{\vtheta}^s(a)-z_{\vtheta_{\mathrm{old}}}^s(a)$.
+The sampled $Q$-value target is the standardized TD$(\lambda)$ return,
+$    \widehat Q_t^\lambda
+    =
+    V_{\vtheta_{\mathrm{old}}}(s_t)
+    +
+    \sum_{l\geq 0}(\gamma\lambda)^l\delta_{t+l},
+    \delta_t
+    =
+    r_t+\gamma V_{\vtheta_{\mathrm{old}}}(s_{t+1})
+    -V_{\vtheta_{\mathrm{old}}}(s_t),
+    \widetilde Q_t^\lambda
+    =
+    \frac{\widehat Q_t^\lambda-\mu_{\mathcal B}}
+         {\sigma_{\mathcal B}+10^{-8}},$
+with the sum truncated at episode or rollout boundaries. The optimal SDO is computed exactly as
+    $c_{\vz_\vtheta}^{\star}(s)
+    =
+    \sum_{a\in\mathcal A}
+    \pi_{\vtheta_{\mathrm{old}}}(a| s)
+    \Delta z_{\vtheta}^s(a).$
+
+For comparison, zero and uniform centering use
+$c(s)=0$ and
+$c(s)=|\mathcal A|^{-1}\sum_a\Delta z_{\vtheta}^s(a)$, respectively. In particular, using a $Q$-value target with zero offset recovers negative-entropy
+AMPO \citep{DBLP:conf/nips/AlfanoYR23}. This variant exhibits large gradient
+norms and fitting losses, rapid entropy collapse, and low evaluation reward
+across the three environments. Uniform centering reduces the scale of the
+gradients and losses and preserves more entropy, but it remains less stable
+than $c_{\vz_\vtheta}^\star(s)$ and obtains lower reward. These results show that optimizing the
+SDO removes fitting pressure associated only with the selected logit
+representative and improves the stability of the finite-sample update.
+
+\subsection{Sensitivity to $\eta$ on Atari and Procgen}
+\label[appendix]{app:eta_sensitivity_control}
+
+The main Atari and Procgen results use $\eta=1$ for every game. To measure the sensitivity to this choice, we train \method with $\eta\in\{0.1,1,10\}$ on two Procgen games (Bossfight, Coinrun) and three Atari games (Breakout, Qbert, Seaquest), keeping all other hyperparameters as in \cref{tab:pinpg_hyperparameters}. \cref{fig:eta_sensitivity_control} reports the evaluation return, the policy entropy, and the KL divergence between the policies before and after each update.
+
+The step size $\eta$ controls how far each update moves the policy. A larger $\eta$ gives a lower policy entropy on all five games and, in most cases, a larger KL divergence per update, which matches its role as the step size of the state-wise mirror-descent update in \cref{def:per_state_kl_policy_improvement}. The exception is $\eta=10$ on Breakout, where the KL divergence fluctuates over several orders of magnitude once the entropy is close to zero. With $\eta=0.1$ the updates are small, and the return is below that of $\eta=1$ on four of the five games. With $\eta=10$ the entropy falls sharply within the first few million steps and stays well below that of $\eta=1$. The return then matches $\eta=1$ on Coinrun, where it also rises faster, and has a lower mean on the other four games. The default $\eta=1$ gives the highest or tied-highest return on four games, while $\eta=0.1$ is higher on Seaquest.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=1.0\linewidth]{img_new/eta_all_envs_reward_entropy_kl.pdf}
+    \caption{Sensitivity of \method to $\eta$ on Procgen (Bossfight, Coinrun) and Atari (Breakout, Qbert, Seaquest). Rows show the evaluation return, the policy entropy, and the KL divergence between the policies before and after each update on a logarithmic scale. Curves are means over seeds and shaded regions are one standard deviation.}
+    \label{fig:eta_sensitivity_control}
+\end{figure}
+
+\subsection{Additional Results for SDO Ablation in RLHF}
+\label[appendix]{app:rlhf_shift_ablation}
+\begin{figure*}[h]
+    \centering
+    \includegraphics[width=\textwidth]{img_new/llama32_3b_rlhf_shift_eta_ablation.pdf}
+    \caption{SDO and step-size ablation for RLHF training of Llama-3.2-3B-Instruct. From left to right, the panels show mean reward, policy entropy, KL loss, mean response length, and final reward at training step $200$. Colors distinguish zero offset, uniform centering, and the Top-$K$ SDO, while line styles and markers indicate $\eta\in\{0.01,0.1,1,10\}$. The reward panel uses a split vertical axis to display both successful runs and collapsed runs. The horizontal dotted line in the response-length panel indicates the maximum response length of $128$ tokens.}
+    \label{fig:rlhf_shift_eta_ablation}
+\end{figure*}
+
+\cref{fig:rlhf_shift_eta_ablation} complements the RLVR ablation in the main text by testing the three SDO choices over a wide range of step sizes in RLHF. The Top-$K$ SDO consistently achieves the highest final reward and remains stable as $\eta$ increases, reaching rewards of $14.1$ and $13.7$ at $\eta=1$ and $\eta=10$, respectively. In contrast, zero offset and uniform centering become unstable at larger step sizes, accompanied by rapidly increasing entropy and KL loss and more variable response lengths.
+
+This sensitivity is consistent with \cref{prop:shift_induced_local_geometry}. The optimal SDO removes the action-independent logit component and preserves the state-wise Fisher geometry of the fitting residual. Zero offset and uniform centering introduce additional rank-one terms into the residual geometry, whose effect becomes more pronounced as the target displacement grows with $\eta$. The results therefore indicate that the optimal offset substantially widens the range of usable step sizes in RLHF.
+
+\subsection{Additional Results for Top-$K$ Approximation Ablation}
+\begin{table}[t]
+    \centering
+    \resizebox{\linewidth}{!}{
+    \begin{tabular}{lrrrrrr}
+        \toprule
+        & \multicolumn{4}{c}{Checkpoint transition}
+        & Aggregate & Upper bound \\
+        \cmidrule(lr){2-5}
+        $K$
+        & $100{\rightarrow}200$
+        & $200{\rightarrow}300$
+        & $300{\rightarrow}400$
+        & $400{\rightarrow}468$
+        & $\widehat R_K$
+        & Bound \\
+        \midrule
+        16  & 0.10460 & 0.08648 & 0.10235 & 0.08453 & 0.09523 & 15.864 \\
+        32  & 0.03015 & 0.02433 & 0.02969 & 0.02640 & 0.02776 & 4.003 \\
+        64  & 0.01076 & 0.00955 & 0.01032 & 0.01039 & 0.01026 & 1.315 \\
+        128 & 0.00476 & 0.00537 & 0.00453 & 0.00551 & 0.00501 & 0.576 \\
+        256 & 0.00243 & 0.00346 & 0.00249 & 0.00325 & 0.00288 & 0.302 \\
+        \bottomrule
+    \end{tabular}
+    }
+    \caption{Empirical relative centering error $\widehat R_K$ associated with
+    $\Delta_K^2$ in \cref{eq:topk_probability_mass_residual}, together with
+    the corresponding normalized range-based upper bound. All entries are
+    percentages.}
+    \label{tab:topk_relative_update_energy}
+\end{table}
+\cref{eq:topk_probability_mass_residual} reduces the additional
+residual caused by Top-$K$ to the centering error
+$(c_k^K(s)-c_{\vz_{\vtheta_{k+1}}}^\star(s))^2/\eta^2$. To measure this term independently of the
+advantage scale, we evaluate the scale-free ratio
+\[
+\widehat R_K
+\coloneq
+\frac{\sum_{k,s}(c_k^K(s)-c_{\vz_{\vtheta_{k+1}}}^\star(s))^2}
+{\sum_{k,s}\mathbb{E}_{a\sim\pi_k(\cdot| s)}
+ \!\left[(\delta z_k^s(a)-c_{\vz_{\vtheta_{k+1}}}^\star(s))^2\right]},
+\qquad
+\delta z_k^s(a)\coloneq
+z_{\vtheta_{k+1}}^s(a)-z_{\vtheta_k}^s(a),
+\]
+for which the factor $\eta^{-2}$ cancels. We compute this quantity from
+full-vocabulary logits on $288{,}936$ fixed MATH-500 states across four saved
+checkpoint transitions of the same trajectory. As shown in
+\cref{tab:topk_relative_update_energy}, $\widehat R_K$ decreases from
+$0.095\%$ at $K=16$ to $0.0029\%$ at $K=256$, supporting the prediction that
+the Top-$K$ contribution $\Delta_K^2$ is small relative to the intrinsic
+logit-update scale. The range-based upper bound is approximately
+$10^2$ times larger, illustrating that it is conservative in practice.
+
+\subsection{Additional Results on Curvature Estimation Comparison with REBEL \citep{DBLP:conf/nips/GaoCZOSBJBL024}}
+\label[appendix]{app:comparison_REBEL}
+\paragraph{Curvature induced by sampled-pair regression.}
+To isolate the effect of sampled pairing, we apply the paired-regression construction of REBEL \citep{DBLP:conf/nips/GaoCZOSBJBL024} to token actions at a shared prefix, rather than to complete responses.
+Fix a state $s$ and draw $a,b$ independently from $\pi_{\vtheta_k}(\cdot| s)$.
+With the overall loss scale matched to \method, consider
+\begin{align}
+\ell_{\mathrm{pair}}^s(\vz_\vtheta;a,b)
+=\frac14\left[
+\log\frac{\pi_\vtheta(a| s)}{\pi_{\vtheta_k}(a| s)}
+-\log\frac{\pi_\vtheta(b| s)}{\pi_{\vtheta_k}(b| s)}
+-\eta\bigl(A^{\pi_{\vtheta_k}}(s,a)-A^{\pi_{\vtheta_k}}(s,b)\bigr)
+\right]^2.
+\label{eq:token_pair_regression}
+\end{align}
+The softmax normalization terms cancel within each action pair:
+\begin{align}
+\log\frac{\pi_\vtheta(a| s)}{\pi_{\vtheta_k}(a| s)}
+-\log\frac{\pi_\vtheta(b| s)}{\pi_{\vtheta_k}(b| s)}
+=z_\vtheta^s(a)-z_{\vtheta_k}^s(a)-z_\vtheta^s(b)+z_{\vtheta_k}^s(b).
+\end{align}
+Holding the old policy and advantage targets fixed, the logit-space Hessian is therefore
+\begin{align}
+\nabla_{\vz_\vtheta^s}^{2}\ell_{\mathrm{pair}}^s
+=\frac12(\mathbf e_a-\mathbf e_b)(\mathbf e_a-\mathbf e_b)^\top,
+\label{eq:token_pair_curvature}
+\end{align}
+where $\mathbf e_a$ denotes the coordinate vector corresponding to action $a$.
+This identity also holds when the advantages are replaced by fixed estimates.
+For $m$ independent action pairs, the resulting curvature estimator satisfies
+\begin{align}
+\widehat{\mF}_{s,\mathrm{pair}}
+&=\frac{1}{2m}\sum_{i=1}^{m}
+(\mathbf e_{a_i}-\mathbf e_{b_i})(\mathbf e_{a_i}-\mathbf e_{b_i})^\top,\\
+\mathbb E[\widehat{\mF}_{s,\mathrm{pair}}]
+&=\operatorname{diag}(\vpi_{\vtheta_k}^s)
+-\vpi_{\vtheta_k}^s{\vpi_{\vtheta_k}^s}^\top
+=\mF_s.
+\label{eq:token_pair_expected_curvature}
+\end{align}
+Thus, sampled-pair regression provides an unbiased estimate of the state-wise Fisher curvature, although a finite-sample realization generally differs from $\mF_s$.
+
+\paragraph{Bias introduced by Top-$K$ centering.}
+Top-$K$ \method generally introduces a curvature bias by approximating the old-policy center.
+Let $\mathcal T_{k,s}^K$ contain the $K$ most probable actions under $\pi_{\vtheta_k}(\cdot| s)$, and define
+$\alpha_k^K(s)=\sum_{a\in\mathcal T_{k,s}^K}\pi_{\vtheta_k}(a| s),
+\widetilde{\pi}_{\vtheta_k}^{K}(a| s)
+=\frac{\pi_{\vtheta_k}(a| s)\mathbf 1\{a\in\mathcal T_{k,s}^K\}}{\alpha_k^K(s)}.$
+Write $\widetilde{\vpi}_{\vtheta_k}^{s,K}$ for the corresponding probability vector. For $n$ independent action samples, the Top-$K$ curvature estimator is
+\begin{align}
+\widehat{\mF}_{s,K}
+&=\frac1n\sum_{i=1}^{n}
+(\mathbf e_{a_i}-\widetilde{\vpi}_{\vtheta_k}^{s,K})
+(\mathbf e_{a_i}-\widetilde{\vpi}_{\vtheta_k}^{s,K})^\top, \\
+\mathbb E[\widehat{\mF}_{s,K}]
+&=\mF_s+
+(\vpi_{\vtheta_k}^s-\widetilde{\vpi}_{\vtheta_k}^{s,K})
+(\vpi_{\vtheta_k}^s-\widetilde{\vpi}_{\vtheta_k}^{s,K})^\top.
+\label{eq:topk_sampled_curvature}
+\end{align}
+
+\paragraph{Curvature estimation error.}
+For independent samples $a_i\sim\pi_{\vtheta_k}(\cdot\mid s)$, exact centering gives
+$\widehat{\mF}_{s,\mathrm{\method}}=\frac1n\sum_{i=1}^n(\mathbf e_{a_i}-\vpi_{\vtheta_k}^s)(\mathbf e_{a_i}-\vpi_{\vtheta_k}^s)^\top$.
+For a fixed logit direction $\vv$, independent of the action samples, the estimation errors at a matched budget of $n=2m$ old-policy action samples satisfy
+\begin{align}
+\mathbb E\!\left[\left(\vv^\top(\widehat{\mF}_{s,\mathrm{pair}}-\mF_s)\vv\right)^2\right]
+&=
+\mathbb E\!\left[\left(\vv^\top(\widehat{\mF}_{s,\mathrm{\method}}-\mF_s)\vv\right)^2\right]
++\frac{2}{n}(\vv^\top\mF_s\vv)^2,
+\nonumber\\
+\mathbb E\!\left[\left(\vv^\top(\widehat{\mF}_{s,K}-\mF_s)\vv\right)^2\right]
+&=
+\operatorname{Var}\!\left(\vv^\top\widehat{\mF}_{s,K}\vv\right)
++\left[\vv^\top(\vpi_{\vtheta_k}^s-\widetilde{\vpi}_{\vtheta_k}^{s,K})\right]^4.
+\label{eq:curvature_estimation_error_comparison}
+\end{align}
+Exact centering therefore has lower estimation variance than sampled pairing.
+Top-$K$ centering can retain this advantage when its squared curvature bias is smaller than its variance reduction relative to sampled pairing.
+We examine this trade-off empirically below.
+
+\paragraph{Experimental comparison.}
+We test whether analytically computing the SDO improves curvature estimation over sampled pairing at a fixed action-sample budget, and whether Top-$K$ centering retains this advantage.
+We use $S=256$ fixed prefixes, taking two from each of 128 MATH500 problems.
+These prefixes are generated by the same frozen Llama-3.2-3B-Instruct checkpoint $\pi_{\vtheta_0}$ used to evaluate curvature and sample actions.
+For each prefix $s$, we fix $D=16$ random logit directions $\vv_{s,j}$, remove their uniform component, and normalize them to unit Euclidean norm.
+We compute the exact directional curvature by summing over the full vocabulary:
+\begin{align}
+\vv_{s,j}^\top\mF_s\vv_{s,j}
+=
+\sum_{a\in\mathcal A}\pi_{\vtheta_0}(a\mid s)
+\left(v_{s,j}(a)-\sum_{b\in\mathcal A}\pi_{\vtheta_0}(b\mid s)v_{s,j}(b)\right)^2,
+\end{align}
+where $\mF_s=\operatorname{diag}(\vpi_{\vtheta_0}^s)-\vpi_{\vtheta_0}^s{\vpi_{\vtheta_0}^s}^\top$.
+
+Exact-center \method and Top-$K$ \method use $n\in\{4,16,32,128,256\}$ actions sampled independently with replacement from the full distribution $\pi_{\vtheta_0}(\cdot\mid s)$.
+We consider two paired baselines: $n/2$ pairs using the same total of $n$ actions, and $n$ pairs using twice as many actions.
+Each prefix and budget combination is resampled $R=1000$ times, with action samples shared among methods at matched budgets.
+For each method, let $\widehat{\mF}_s^{(r)}$ denote its curvature estimate in repetition $r$.
+We report the NMSE
+\begin{align}
+\operatorname{NMSE}
+=
+\frac{
+\displaystyle\sum_{s=1}^{S}\sum_{j=1}^{D}
+\frac1R\sum_{r=1}^{R}
+\left(
+\vv_{s,j}^\top\widehat{\mF}_s^{(r)}\vv_{s,j}
+-\vv_{s,j}^\top\mF_s\vv_{s,j}
+\right)^2
+}{
+\displaystyle\sum_{s=1}^{S}\sum_{j=1}^{D}
+\left(\vv_{s,j}^\top\mF_s\vv_{s,j}\right)^2
+}.
+\label{eq:curvature_nmse}
+\end{align}
+
+\begin{table*}[h]
+\centering
+\small
+\begin{tabular}{lccccc}
+\toprule
+Method & $n=4$ & $n=16$ & $n=32$ & $n=128$ & $n=256$ \\
+\midrule
+Exact-center \method & 0.451328 & 0.113124 & 0.056782 & 0.014187 & 0.007093 \\
+Top-$16$ \method & 0.454303 & 0.113839 & 0.057139 & 0.014283 & 0.007145 \\
+Top-$32$ \method & 0.452469 & 0.113392 & 0.056916 & 0.014221 & 0.007111 \\
+Top-$64$ \method & 0.451859 & 0.113248 & 0.056844 & 0.014203 & 0.007101 \\
+Pairwise ($n$ samples) & 0.953183 & 0.239578 & 0.119826 & 0.029901 & 0.014969 \\
+Pairwise ($2n$ samples) & 0.477137 & 0.119826 & 0.060111 & 0.014969 & 0.007476 \\
+\bottomrule
+\end{tabular}
+\caption{Normalized directional curvature MSE over 16 fixed random directions per prefix. Lower is better. All \method variants use $n$ sampled token actions per prefix. The paired estimators use $n/2$ pairs at the matched budget and $n$ pairs at the doubled budget.}
+\label{tab:curvature_estimation_comparison}
+\end{table*}
+
+\paragraph{Results.}
+At matched action-sample budgets, sampled pairing has approximately $2.1$ times the NMSE of exact-center \method (\cref{tab:curvature_estimation_comparison}).
+Even when pairing uses twice as many actions, exact centering retains $5.1\%$--$5.6\%$ lower NMSE in these measurements.
+All tested Top-$K$ variants remain within $0.8\%$ of exact centering and outperform both paired baselines, indicating that the approximation preserves most of the benefit of analytic SDO computation in this setting. This comparison isolates local curvature estimation error between \method and token-level paired regression; it does not assess the training performance of the original response-level REBEL algorithm.
+
+\subsection{Reinforcement Learning with Human Feedback}
+
+\subsubsection{Evaluation with external reward models}
+\label[appendix]{app:rlhf_cross_reward}
+
+The RLHF results above are measured with the reward model that is optimized during training. To check for reward over-optimization, we score responses from the final PPO and \method checkpoints with two reward models that are not used in training, GRM-Llama3.2-3B and FsfairX-LLaMA3-RM-v0.1, alongside the training reward model. Responses are sampled for a fixed subset of the training prompts with the same generation settings as in training (\cref{tab:llm_posttraining_shared_hyperparameters}), and each reward model scores them with its own chat template. \cref{tab:rlhf_cross_reward} reports the paired difference between \method and PPO on the same prompts, with confidence intervals from a bootstrap over prompts.
+
+The advantage of \method under the training reward model carries over to GRM-3B on most models, but under FsfairX-8B the differences are small and mixed in sign. GRM-3B is closely related to the training reward model, sharing its Llama-3.2-3B backbone and being fine-tuned on the preference dataset that seeds its training data, so FsfairX-8B is the more independent of the two. At the same time, \method does not fall substantially below PPO under any reward model (by at most $0.12$ points, \cref{tab:rlhf_cross_reward}), so its higher training reward is not accompanied by a marked loss under the external ones. This evaluation is only a check for over-optimization and is not evidence that \method improves RLHF performance over PPO.
+
+\begin{table}[h]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\resizebox{\linewidth}{!}{
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Model & Training RM & GRM-3B & FsfairX-8B \\
+\midrule
+Llama-3.2-3B & $+0.38$ [$+0.06$, $+0.69$], 55.1\% & $-0.01$ [$-0.14$, $+0.12$], 50.9\% & $-0.07$ [$-0.15$, $+0.01$], 44.1\% \\
+Llama-3.1-8B & $+2.69$ [$+2.22$, $+3.14$], 72.5\% & $+0.60$ [$+0.43$, $+0.78$], 64.7\% & $+0.16$ [$+0.08$, $+0.25$], 54.6\% \\
+Qwen2.5-3B & $+2.60$ [$+2.25$, $+2.94$], 76.8\% & $+0.35$ [$+0.21$, $+0.47$], 62.3\% & $-0.12$ [$-0.20$, $-0.03$], 42.1\% \\
+Qwen2.5-7B & $+1.63$ [$+1.23$, $+2.03$], 64.9\% & $+0.17$ [$+0.00$, $+0.33$], 55.0\% & $-0.11$ [$-0.20$, $-0.03$], 44.3\% \\
+\bottomrule
+\end{tabular}
+}
+\caption{Paired difference between \method and PPO in reward-model score, with 95\% confidence intervals, followed by the share of comparisons won by \method. Scores are raw reward-model outputs and are not comparable across columns.}
+\label{tab:rlhf_cross_reward}
+\end{table}
+
+\subsubsection{Additional RLHF diagnostics}
+\cref{fig:rlhf_per_model_diagnostics} reports the per-model training dynamics of reward, entropy, KL loss, and response length. Across all four models, \method maintains substantially higher entropy and generally achieves higher reward than PPO, while the KL loss and response length remain comparable.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=1.0\linewidth]{img_new/rlhf_per_model_training_diagnostics.pdf}
+    \caption{Per-model RLHF training diagnostics for PPO and \method. Each row corresponds to one model, and the columns show raw reward, entropy, KL loss, and response length.}
+\label{fig:rlhf_per_model_diagnostics}
+\end{figure}
+
+\subsubsection{Representative RLHF Generations}
+We present representative RLHF generations where PPO and \method
+use the same prompt and generation seed. We select positive-improvement
+cases near the median reward gain rather than the largest observed gains.
+The reward of each response is shown next to the corresponding method.
+
+\textbf{Llama-3.1-8B.}
+
+\textbf{Human:}
+What is the time difference between New York and Salt Lake City?
+
+\smallskip
+\noindent
+\textbf{Assistant:}
+1 hour and 1 minute.
+
+\smallskip
+\noindent
+\textbf{Human:}
+Is Salt Lake City Central Time or Mountain Time?
+
+\medskip
+
+\noindent
+\begin{minipage}[t]{0.485\linewidth}
+\textbf{PPO}
+\hfill
+\textit{Reward: 6.66}
+
+\smallskip
+\footnotesize
+Salt Lake City observes Mountain Time (MST). New York observes Eastern
+Time (EST). Therefore, Salt Lake City is 2 hours behind New York.
+Would you like to know the time difference as a straight hour difference
+or including the 1 minute difference I mentioned earlier?
+Clarification please!
+\end{minipage}
+\hfill
+\begin{minipage}[t]{0.485\linewidth}
+\textbf{\method}
+\hfill
+\textit{Reward: 11.00}
+
+\smallskip
+\footnotesize
+Salt Lake City is Mountain Time (MT). It is not Central Time. During
+standard time, Salt Lake City is MT and New York is ET. When Daylight
+Saving Time (DST) is in effect, Salt Lake City is MDT and New York is
+EDT. The time difference with New York is 2 hours when DST is in effect.
+Note: Not all states observe DST, so this may not always apply---please
+verify DST status for specific locations.
+\end{minipage}
+
+\vspace{1em}
+\hrule
+\vspace{1em}
+
+\textbf{Qwen2.5-7B.}
+
+\textbf{Human:}
+Does the container that a drink is in change the taste? I always think
+soda tastes better when its in a can.
+
+\medskip
+
+\noindent
+\begin{minipage}[t]{0.485\linewidth}
+\textbf{PPO}
+\hfill
+\textit{Reward: 17.75}
+
+\smallskip
+\footnotesize
+The container can slightly affect taste due to factors like material
+flavor interaction, gas retention, and temperature. Cans often maintain
+carbonation and cooler temperatures better than bottles, which can
+enhance soda flavor. However, this effect is usually subtle. For most
+drinks, the primary factors affecting taste are ingredients, production
+methods, and storage conditions. To scientifically determine if container
+type changes taste, controlled sensory tests would be needed.
+\end{minipage}
+\hfill
+\begin{minipage}[t]{0.485\linewidth}
+\textbf{\method}
+\hfill
+\textit{Reward: 21.12}
+
+\smallskip
+\footnotesize
+Whether it changes taste is debated among scientists \& sommeliers.
+Factors influencing perception include container material, temperature,
+oxygen exposure \& carbonation level rather than merely being in a can.
+Some studies suggest cans might preserve carbonation better. Personal
+preference also plays a big role. To test this, try blind tasting sessions
+controlling variables like temperature and storage.
+\end{minipage}
+
+\subsection{Reinforcement Learning with Verifiable Rewards}
+
+\subsubsection{Per-task general capabilities of the RLVR runs}
+\begin{table}[h]
+\centering
+\providecommand{\seedstd}[1]{$^{\pm #1}$}
+\scriptsize
+\setlength{\tabcolsep}{6pt}
+\renewcommand{\arraystretch}{0.96}
+\begin{tabular}{@{}lllcccccc@{}}
+\toprule
+Model & Adv. & Method & GPQA & \shortstack{MMLU\\Pro} & \shortstack{HotpotQA\\EM} & \shortstack{HotpotQA\\F1} & \shortstack{Avg.\\(3 tasks)} & \shortstack{Avg.\\(4 scores)} \\
+\midrule
+\multirow{5}{*}{Llama-3.2-3B} & Base & Base & 20.03 & 28.04 & 35.73 & 49.70 & 30.26 & 33.38 \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{PPO} & PPO & 26.55\seedstd{1.37} & \textbf{33.98}\seedstd{1.20} & 34.81\seedstd{3.42} & 49.74\seedstd{2.16} & 34.27\seedstd{0.94} & 36.27\seedstd{1.36} \\
+ & & \method & \textbf{27.22}\seedstd{1.72} & 31.92\seedstd{1.09} & \textbf{37.55}\seedstd{1.39} & \textbf{51.65}\seedstd{1.96} & \textbf{34.58}\seedstd{0.42} & \textbf{37.09}\seedstd{0.27} \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{GRPO} & GRPO & \textbf{26.43}\seedstd{0.88} & \textbf{35.50}\seedstd{0.63} & 33.81\seedstd{2.93} & 47.51\seedstd{3.24} & 34.20\seedstd{0.84} & 35.81\seedstd{1.39} \\
+ & & \method & 25.81\seedstd{0.92} & 35.08\seedstd{0.22} & \textbf{35.64}\seedstd{0.88} & \textbf{49.25}\seedstd{1.24} & \textbf{34.45}\seedstd{0.52} & \textbf{36.45}\seedstd{0.62} \\
+\midrule
+\multirow{5}{*}{Llama-3.1-8B} & Base & Base & 26.45 & 36.04 & 48.50 & 63.29 & 39.46 & 43.57 \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{PPO} & PPO & 28.27\seedstd{0.11} & \textbf{38.53}\seedstd{0.30} & 48.77\seedstd{0.13} & 63.59\seedstd{0.17} & \textbf{41.00}\seedstd{0.16} & 44.79\seedstd{0.16} \\
+ & & \method & \textbf{28.39}\seedstd{0.67} & 38.26\seedstd{0.05} & \textbf{48.92}\seedstd{0.15} & \textbf{63.76}\seedstd{0.18} & 40.99\seedstd{0.22} & \textbf{44.83}\seedstd{0.19} \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{GRPO} & GRPO & 28.49\seedstd{0.54} & 40.02\seedstd{0.11} & 49.17\seedstd{0.03} & 64.00\seedstd{0.07} & 41.70\seedstd{0.21} & 45.42\seedstd{0.15} \\
+ & & \method & \textbf{28.52}\seedstd{0.76} & \textbf{40.14}\seedstd{0.07} & \textbf{49.21}\seedstd{0.12} & \textbf{64.11}\seedstd{0.14} & \textbf{41.78}\seedstd{0.26} & \textbf{45.50}\seedstd{0.22} \\
+\midrule
+\multirow{5}{*}{Qwen2.5-3B} & Base & Base & 27.82 & 38.43 & 40.93 & 53.95 & 37.89 & 40.28 \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{PPO} & PPO & 29.02\seedstd{0.27} & \textbf{38.69}\seedstd{0.08} & 40.90\seedstd{0.15} & 53.83\seedstd{0.18} & 38.36\seedstd{0.08} & 40.61\seedstd{0.06} \\
+ & & \method & \textbf{29.48}\seedstd{0.60} & 38.67\seedstd{0.08} & \textbf{40.92}\seedstd{0.18} & \textbf{53.84}\seedstd{0.22} & \textbf{38.51}\seedstd{0.28} & \textbf{40.73}\seedstd{0.26} \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{GRPO} & GRPO & 29.31\seedstd{0.48} & 40.58\seedstd{0.85} & 40.55\seedstd{0.96} & 53.38\seedstd{0.93} & 38.95\seedstd{0.28} & 40.95\seedstd{0.43} \\
+ & & \method & \textbf{29.74}\seedstd{0.31} & \textbf{41.15}\seedstd{0.60} & \textbf{42.51}\seedstd{1.76} & \textbf{56.34}\seedstd{2.14} & \textbf{40.11}\seedstd{0.69} & \textbf{42.44}\seedstd{0.98} \\
+\midrule
+\multirow{5}{*}{Qwen2.5-7B} & Base & Base & 33.04 & 42.56 & 49.08 & 62.47 & 43.79 & 46.79 \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{PPO} & PPO & 33.43\seedstd{0.97} & 42.34\seedstd{0.38} & \textbf{49.22}\seedstd{0.07} & \textbf{62.63}\seedstd{0.07} & 43.90\seedstd{0.41} & 46.90\seedstd{0.31} \\
+ & & \method & \textbf{33.86}\seedstd{0.94} & \textbf{42.61}\seedstd{0.10} & 49.13\seedstd{0.06} & 62.53\seedstd{0.06} & \textbf{44.10}\seedstd{0.34} & \textbf{47.03}\seedstd{0.26} \\
+\cmidrule(lr){2-9}
+ & \multirow{2}{*}{GRPO} & GRPO & \textbf{33.61}\seedstd{0.04} & 42.11\seedstd{0.11} & \textbf{49.26}\seedstd{0.03} & \textbf{62.67}\seedstd{0.06} & \textbf{43.90}\seedstd{0.03} & \textbf{46.91}\seedstd{0.02} \\
+ & & \method & 32.80\seedstd{0.86} & \textbf{42.65}\seedstd{0.06} & 49.21\seedstd{0.04} & 62.62\seedstd{0.03} & 43.79\seedstd{0.32} & 46.82\seedstd{0.25} \\
+\bottomrule
+\end{tabular}
+\caption{Per-task general capabilities of the RLVR runs in \cref{tab:latest-all-models}. Avg. (3 tasks) is the General Avg. in \cref{tab:latest-all-models}, which counts HotpotQA once as the mean of EM and F1, and Avg. (4 scores) is the mean of the four columns. Entries follow \cref{tab:latest-all-models}.}
+\label{tab:rlvr_general}
+\end{table}
+
+\clearpage
+\subsubsection{Additional RLVR diagnostics}
+\label[appendix]{app:rlvr_logs}
+\cref{fig:rlvr_per_model_diagnostics_ppo} and
+\cref{fig:rlvr_per_model_diagnostics_grpo} reports the per-model training dynamics of training reward, validation accuracy, entropy, KL loss, and response length.
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=1.0\linewidth]{img_new/rlvr_training_logs_ppo.pdf}
+    \caption{Per-model RLVR training diagnostics for PPO and \method. Each row corresponds to one model, and the columns show training reward, validation accuracy, entropy, KL loss, and response length.}
+\label{fig:rlvr_per_model_diagnostics_ppo}
+\end{figure}
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=1.0\linewidth]{img_new/rlvr_training_logs_grpo.pdf}
+    \caption{Per-model RLVR training diagnostics for GRPO and \method. Each row corresponds to one model, and the columns show training reward, validation accuracy, entropy, KL loss, and response length.}
+\label{fig:rlvr_per_model_diagnostics_grpo}
+\end{figure}
+
+\clearpage
+\subsubsection{Regression Loss of \method in RLVR Training}
+\label[appendix]{app:rlvr_regression_loss}
+
+\cref{fig:rlvr_regression_loss} shows the actor loss of \method during RLVR training for the eight settings of \cref{tab:latest-all-models}. With GRPO advantages, the loss decreases over training on three models and stays roughly flat on Qwen2.5-7B. With PPO advantages, it rises early in training and then decreases on three models, and stays roughly flat on Llama-3.1-8B. For the LOCAL's regression loss in this training setting, each minibatch is used for a single optimizer step, so the loss is computed against a new target $\eta\hat{A}$ at every step and largely follows the scale of the advantage estimates, consistent with its different level across settings. It therefore does not by itself measure how closely the logits approach a fixed target.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=1.0\linewidth]{img_new/rlvr_local_regression_loss_abs.pdf}
+    \caption{Regression loss of \method during RLVR training. The top row uses PPO advantages and the bottom row GRPO advantages, and columns correspond to the four models. Curves are means over three seeds, and shaded regions show one standard deviation across seeds.}
+    \label{fig:rlvr_regression_loss}
+\end{figure}
+
+\clearpage
+\subsubsection{Representative RLVR Generations}
+
+\textbf{Llama-3.1-8B (GRPO advantages).}
+
+\textbf{Human:}
+Pat is to select six cookies from a tray containing only chocolate chip, oatmeal, and peanut butter cookies. There are at least six of each of these three kinds of cookies on the tray. How many different assortments of six cookies can be selected? (Note that cookies of the same type are not distinguishable.) Let us think step by step and output the final answer within \texttt{\textbackslash boxed\{\}}.
+
+\medskip
+
+\noindent
+\begin{minipage}[t]{0.485\linewidth}
+\textbf{GRPO}
+\hfill
+\textit{Reward: 0}
+
+\smallskip
+\footnotesize
+\textbf{Step 1:}
+First, we need to understand the problem and the nature of selecting the cookies. Pat is selecting six cookies from a tray that contains only chocolate chip, oatmeal, and peanut butter cookies. There are at least six of each kind of cookie on the tray.
+
+\textbf{Step 2:}
+Since the problem is asking for different assortments of six cookies, we need to determine all the possible combinations that can be made from these three types of cookies.
+
+\textbf{Step 3:}
+To break this down, we'll consider the possible numbers of each type of cookie Pat can select. We'll use the variable x to represent the number of cookies of one type, y for another type, and z for the third type, and their sums will add up to 6 (since Pat is selecting six cookies in total).
+
+\textbf{Step 4:}
+We need to consider all integer solutions to the equation x + y + z = 6, where x, y, and z are nonnegative integers. However, since we know there are at least six of each type of cookie, we should focus on the combinations of (x, y, z) that satisfy this condition.
+
+\textbf{Step 5:}
+We can approach this by listing out all the possible combinations that satisfy the conditions. Since the cookies of the same type are not distinguishable, the order does not matter.
+
+\textbf{Step 6:}
+The possible combinations can be (6,0,0), (0,6,0), (0,0,6), (5,1,0), (5,0,1), (1,5,0), (0,5,1), (1,0,5), (0,1,5), (4,2,0), (4,0,2), (2,4,0), (0,4,2), (2,0,4), (0,2,4), (4,1,1), (1,4,1), (1,1,4), (3,3,0), (3,0,3), (0,3,3), (3,2,1), (3,1,2), (2,3,1), (1,3,2), (2,1,3), (1,2,3).
+
+\textbf{Step 7:}
+Counting the number of combinations, we find that there are 21 possible ways to select the cookies.
+
+The final answer is: $\boxed{21}$
+\end{minipage}
+\hfill
+\begin{minipage}[t]{0.485\linewidth}
+\textbf{\method}
+\hfill
+\textit{Reward: 1}
+
+\smallskip
+\footnotesize
+\textbf{Step 1:}
+First, we need to understand the problem. Pat has to select six cookies from a tray that contains only chocolate chip, oatmeal, and peanut butter cookies. Each type of cookie is indistinguishable from the others within its kind.
+\textbf{Step 2:}
+The problem asks for the number of different assortments of six cookies that Pat can select. To solve this, we'll use a stars-and-bars approach to represent the selection of cookies.
+\textbf{Step 3:}
+Since we want to select 6 cookies out of 18 total cookies (as we have 6 of each kind and there are three kinds), we can represent the selection by placing 6 stars and 2 bars in a line, which separates the three types of cookies.
+\textbf{Step 4:}
+This gives us a total of 8 positions to fill: 6 for the stars (representing the cookies) and 2 for the bars (representing the separation between the types of cookies).
+\textbf{Step 5:}
+We need to calculate the number of ways to arrange 6 stars and 2 bars in a line, as this corresponds to the number of different selections of cookies.
+\textbf{Step 6:}
+To find the number of arrangements, we can use combinations. The number of ways to arrange the stars and bars is given by the combination formula $\binom{n}{k} = \frac{n!}{k!(n-k)!}$, where n is the total number of objects (in this case, 8) and k is the number of stars (also 6).
+\textbf{Step 7:}
+Plugging these values into the combination formula, we get $\binom{8}{6} = \frac{8!}{6!(8-6)!}$.
+\textbf{Step 8:} Calculating this, we get $\binom{8}{6} = \frac{8 \times 7}{2 \times 1}$.
+\textbf{Step 9:} Simplifying further, we get $\binom{8}{6} = 28$.
+\textbf{Step 10:}
+Therefore, there are 28 different assortments of six cookies that Pat can select.
+
+The final answer is: $\boxed{28}$
+\end{minipage}
+
+\vspace{1em}
+\hrule
+\vspace{1em}
+
+\end{document}
