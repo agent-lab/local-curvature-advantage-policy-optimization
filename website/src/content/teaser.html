@@ -1,0 +1,38 @@
+<figure class="instrument" id="offset-widget" aria-labelledby="ow-title">
+  <figcaption class="instrument-head">
+    <span id="ow-title">Shift all the target logits by <i>c</i></span>
+    <span class="instrument-sub">one state · three actions · fitted logits held fixed</span>
+  </figcaption>
+  <div class="teaser-grid">
+    <div class="ow-plot" id="ow-plot"></div>
+    <div class="ow-side">
+      <div class="ow-controls">
+        <label for="ow-c">Offset <i>c</i></label>
+        <input type="range" id="ow-c" min="-1" max="3" step="0.01" value="0">
+        <output id="ow-c-out" for="ow-c">0.00</output>
+        <button type="button" class="btn primary" id="ow-snap">Profile it out, \(c = c^\star\)</button>
+        <button type="button" class="btn quiet" id="ow-reset">Zero offset, \(c = 0\)</button>
+      </div>
+      <div class="err" id="ow-err">
+        <div class="err-head">
+          <span>Where the squared error goes</span>
+          <span>total <output id="ow-total">1.9975</output></span>
+        </div>
+        <div class="segbar" id="ow-segbar" role="img" aria-label="Share of the squared error">
+          <span class="seg seg-policy" id="ow-seg-policy"></span>
+          <span class="seg seg-offset" id="ow-seg-offset"></span>
+        </div>
+        <dl class="err-legend">
+          <div><dt><i class="sw sw-policy"></i>measures the policy, \(\lVert r\rVert_{F_s}^2\)</dt><dd id="ow-policy">0.0375</dd></div>
+          <div><dt><i class="sw sw-offset"></i>measures the offset alone, \((c-c^\star)^2\)</dt><dd id="ow-offset">1.9600</dd></div>
+        </dl>
+      </div>
+      <p class="instrument-note">
+        The target policy stays the same for all values of \(c\), while the squared error between the fitted and the
+        target logits, weighted by the old policy, changes with \(c\) because it splits into a part that measures the
+        policy and a part that measures the offset alone. The state is the one of Example 1 in the paper, with the
+        logits of the profiled fit.
+      </p>
+    </div>
+  </div>
+</figure>

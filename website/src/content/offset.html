@@ -1,0 +1,40 @@
+<p>
+  For tabular softmax policies with the negative-entropy mirror map, natural policy gradient (NPG) and policy mirror
+  descent (PMD) produce the same Boltzmann update of the current policy, which for a step size \(\eta\) sets the target
+  logits at a state \(s\) to
+</p>
+\[ z^{s,\star} \;=\; z^{s} + \eta\,A^{\pi}(s,\cdot) + c(s)\,\mathbf{1}. \]
+<p>
+  The last term is the <em>state-dependent offset</em> (SDO), which adds one scalar to all the action logits of the
+  state. Softmax normalisation cancels it, leaving the target policy \(q^\star(\cdot\mid s)\) the same whatever value
+  \(c(s)\) takes, which is why tabular analyses can set the offset aside.
+</p>
+<p>
+  In general a neural policy cannot match all the tabular targets exactly, and once fitting error is present the choice
+  of \(c(s)\) decides which regression problem the network solves. Fixing the offset, at zero for example, asks the
+  network to match a common logit shift that has no effect on the policy, which adds curvature to the objective beyond
+  the local Fisher geometry of the policy.
+</p>
+<p>
+  With \(r = z^{s} - z_k^{s} - \eta A^{\pi_k}(s,\cdot)\) as the logit residual at a state and
+  \(F_s = \operatorname{diag}(\pi_k^{s}) - \pi_k^{s}\pi_k^{s\top}\) as the Fisher matrix of the old policy in logit
+  coordinates, the least-squares loss at the state is a quadratic form in \(r\) whose matrix depends on the offset rule,
+  as Proposition 2 of the paper shows for three rules.
+</p>
+<div class="geoms wide">
+  <div class="geom">
+    <h3><span class="dot dot-local"></span>Profiled offset <span class="tag sc">Local</span></h3>
+    <div class="geom-eq">\[ \tfrac12\, r^{\top} F_s\, r \]</div>
+    <p>The Fisher seminorm, which measures the error along the directions that change the policy.</p>
+  </div>
+  <div class="geom">
+    <h3><span class="dot"></span>Zero offset</h3>
+    <div class="geom-eq">\[ \tfrac12\, r^{\top}\big[\,F_s + \pi_k^{s}\pi_k^{s\top}\big]\, r \]</div>
+    <p>A rank-one term on top of the Fisher matrix, which penalises the mean residual under the old policy.</p>
+  </div>
+  <div class="geom">
+    <h3><span class="dot"></span>Uniform centring</h3>
+    <div class="geom-eq">\[ \tfrac12\, r^{\top}\big[\,F_s + u\,u^{\top}\big]\, r \]</div>
+    <p>A rank-one term in \(u = \pi_k^{s} - \tfrac{1}{|\mathcal A|}\mathbf 1\), which is zero exactly when the old policy is uniform.</p>
+  </div>
+</div>

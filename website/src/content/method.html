@@ -1,0 +1,73 @@
+<ol class="steps">
+  <li>
+    <h3>Fit the logits and the offset together</h3>
+    <p>All members of the target class \(\{z_k^{s} + \eta A^{\pi_k}(s,\cdot) + c(s)\mathbf 1\}\) represent the same policy, which makes the offset a variable of the fitting problem in place of a convention.</p>
+    \[ \min_{z\in\mathcal Z}\;\min_{c:\,\mathcal S\to\mathbb R}\;\tfrac12\,\mathbb E_{s\sim d_k}\,\mathbb E_{a\sim\pi_k(\cdot\mid s)}\Big[\big(z^{s}(a) - z_k^{s}(a) - \eta A^{\pi_k}(s,a) - c(s)\big)^{2}\Big] \]
+  </li>
+  <li>
+    <h3>The inner problem has a closed form</h3>
+    <p>Since the advantage has zero mean under \(\pi_k\), the optimal offset is the mean logit displacement under the old policy (Proposition 1).</p>
+    \[ c_z^{\star}(s) \;=\; \mathbb E_{a\sim\pi_k(\cdot\mid s)}\big[\,z^{s}(a) - z_k^{s}(a)\,\big] \]
+  </li>
+  <li>
+    <h3>Regress what is left</h3>
+    <p>Putting the optimal offset back gives the <span class="sc">Local</span> objective, which in practice is a minibatch loss on sampled state–action pairs with estimated advantages, where the offset is recomputed from the current logits at each step while the old logits, old probabilities and advantages stay fixed.</p>
+    \[ \mathcal L_k(z) \;=\; \tfrac12\,\mathbb E_{s\sim d_k}\,\mathbb E_{a\sim\pi_k(\cdot\mid s)}\Big[\big(z^{s}(a) - z_k^{s}(a) - c_z^{\star}(s) - \eta A^{\pi_k}(s,a)\big)^{2}\Big] \]
+  </li>
+</ol>
+
+<div class="with-side">
+  <figure class="side-fig">
+    <a class="fig-frame" href="static/fig/ex2-two-state.svg" target="_blank" rel="noopener" aria-label="Open the figure at full size">
+      <img src="static/fig/ex2-two-state.svg" width="334" height="416" loading="lazy"
+           alt="Top, the return against the update number for PG, NPG, exact LOCAL and LOCAL with 50 and 200 fitting steps. Bottom, their trajectories in logit space over a contour map of the return.">
+    </a>
+    <figcaption>
+      Example 2 of the paper, the two-state MDP of Kakade (2001) with nonlinear shared logits. Policy gradient stays in
+      a lower-return region while NPG and exact <span class="sc">Local</span> approach the preferred policy, with 200
+      fitting steps tracking the exact update more closely than 50.
+    </figcaption>
+  </figure>
+
+  <h3 class="sub">A bridge from PMD to NPG</h3>
+  <p>
+    Linearising the logits around the current parameters,
+    \(z_{\theta_k+\Delta\theta}^{s} - z_{\theta_k}^{s} \approx J_k^{s}\Delta\theta\), turns the quadratic term of the
+    <span class="sc">Local</span> objective into
+  </p>
+  \[ \tfrac12\,\Delta\theta^{\top}\,\mathbb E_{s\sim d_k}\!\big[J_k^{s\top} F_s\, J_k^{s}\big]\,\Delta\theta, \]
+  <p>
+    where the matrix is the parameter-space Fisher matrix pulled back through the logit map. With the policy-gradient
+    linear term \(g_k\), the minimum-norm solution of the linearised problem is the NPG step
+    \(\Delta\theta_{\mathrm{NPG}} = \eta\,F_{\theta,k}^{\dagger}\,g_k\), while <span class="sc">Local</span> fits the
+    finite logit displacement directly with first-order updates, leaving the Fisher matrix implicit. Zero offset and
+    uniform centring change this local geometry through their extra terms.
+  </p>
+</div>
+
+<h3 class="sub">The smallest regret bound among offset rules</h3>
+<p>
+  For a fixed sequence of realised logit updates, Theorem 1 bounds the average regret by
+  \(C_1 T^{-1/2} + C_2\,\varepsilon_{c,T}\), where the fitting-error term decomposes as
+</p>
+\[ \varepsilon_{c,T}^{2} \;=\; \varepsilon_{T}^{2} \;+\; \frac{1}{\eta^{2}T}\sum_{k=0}^{T-1}\mathbb E_{s\sim d_k}\Big[\big(c_k(s) - c^{\star}_{z_{\theta_{k+1}}}(s)\big)^{2}\Big]. \]
+<p>
+  An offset other than the profiled one adds a nonnegative term, and Corollary 1 carries this over to training, where
+  <span class="sc">Local</span> has the smallest regret upper bound among offset training rules, a family that includes
+  zero offset, uniform centring and the \(Q\)-based target of negative-entropy AMPO. The analysis assumes exact
+  advantages and state–action concentrability.
+</p>
+
+<h3 class="sub">Large action spaces and Top-\(K\)</h3>
+<p>
+  Computing \(c^{\star}\) requires the full old-policy distribution at all the sampled states, which costs a lot of
+  memory when the actions are the tokens of a vocabulary. Top-\(K\) <span class="sc">Local</span> keeps the \(K\) most
+  probable old-policy tokens \(\mathcal T_t^{K}\), renormalises their probabilities to \(\overline{\pi}_k^{K}\) and
+  averages the displacement over them, which gives the offset
+</p>
+\[ c_{z_\theta}^{K}(s_t) \;=\; \sum_{b\in\mathcal T_t^{K}} \overline{\pi}_k^{K}(b\mid s_t)\,\big(z_\theta^{s_t}(b) - z_{\theta_k}^{s_t}(b)\big). \]
+<p>
+  The approximation leaves the optimisation term \(C_1T^{-1/2}\) of the regret bound unchanged and changes the
+  fitting-error term alone, by an amount that Corollary 2 bounds through the omitted old-policy mass and the range of the
+  normalised logit displacements.
+</p>

@@ -1,0 +1,14 @@
+<p>Policy optimization should account for how parameter updates change the policy distribution rather than their
+magnitude in parameter space. Natural policy gradient (NPG) and policy mirror descent (PMD) achieve this through
+parameter-space and state-wise curvature, respectively, and yield the same Boltzmann policy update for tabular softmax
+policies. This update determines the target logits only up to a state-dependent offset (SDO), since adding a common
+constant to all logits leaves the policy unchanged. While therefore negligible in the tabular setting, we show that the
+SDO becomes consequential under function approximation: fixing it during target fitting alters the curvature beyond the
+local Fisher geometry. We introduce <span class="sc">Local</span> (<em><strong>Lo</strong>cal-<strong>C</strong>urvature
+<strong>A</strong>dvantage <strong>L</strong>ogit Regression</em>), which analytically profiles out the SDO and
+regresses only the policy-relevant relative logit changes. We show that the resulting objective preserves the local
+Fisher curvature in logit space and that its local linearization recovers NPG. We further derive a first-order
+implementation and a Top-\(K\) approximation that makes the method practical for very large action spaces.
+<span class="sc">Local</span> outperforms strong baselines on Atari and Procgen and performs comparably to PPO and GRPO
+in LLM post-training with RLHF and RLVR, showing that properly handling this seemingly redundant degree of freedom is
+important for policy learning with function approximation.</p>

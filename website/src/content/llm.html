@@ -1,0 +1,47 @@
+<h3 class="sub">RLHF</h3>
+<p>
+  For language models the action space is the vocabulary, which is where <span class="sc">Local</span> uses the Top-\(K\)
+  offset, with \(K = 64\). In RLHF for helpful and harmless dialogue on four Llama and Qwen models from 3B to 8B
+  parameters it replaces the PPO actor loss while keeping the GAE advantages, and it raises the final training reward on
+  all four models, from 18.6 to 19.2, 14.0 to 16.6, 14.4 to 17.0 and 14.9 to 16.5, at a similar scale of KL divergence.
+</p>
+<figure class="fig wide">
+  <a class="fig-frame" href="static/fig/fig1-rlhf.svg" target="_blank" rel="noopener" aria-label="Open the figure at full size">
+    <img src="static/fig/fig1-rlhf.svg" width="1160" height="284" loading="lazy" style="min-width: 760px"
+         alt="Four panels for Llama-3.2-3B, Llama-3.1-8B, Qwen2.5-3B and Qwen2.5-7B, with training reward, KL loss and token entropy over training progress for PPO and LOCAL, and the final reward as bars.">
+  </a>
+  <figcaption>
+    <span class="fig-label">Figure 1.</span> Training reward, KL loss, token entropy and final reward in RLHF for PPO
+    (dashed) and <span class="sc">Local</span> (solid), with the KL loss measured against a frozen copy of the initial
+    actor. In most of the comparisons shown <span class="sc">Local</span> ends training with a lower KL loss and a higher
+    entropy, which the paper reports as an observation since neither quantity has a preferred value.
+  </figcaption>
+</figure>
+
+<h3 class="sub">RLVR</h3>
+<p>
+  For mathematical reasoning with verifiable rewards the paper pairs <span class="sc">Local</span> with PPO on the same
+  GAE advantages and with GRPO on the same group-relative advantages, over three training seeds per method. Across the
+  eight comparisons the difference in Math Avg. ranges from 0.00 to +2.09 points and the difference in General Avg. from
+  −0.11 to +1.16 points, which the paper reads as <span class="sc">Local</span> performing comparably to PPO and GRPO in
+  mathematical reasoning while keeping the general capabilities of the models.
+</p>
+
+<div class="chartcard wide" id="rlvr-card">
+  <div class="filters" role="radiogroup" aria-label="Average">
+    <span class="filters-label">Average</span>
+    <input type="radio" name="rlvr-metric" id="rlvr-math" value="math" checked><label for="rlvr-math">Math Avg.</label>
+    <input type="radio" name="rlvr-metric" id="rlvr-general" value="general"><label for="rlvr-general">General Avg.</label>
+  </div>
+  <h3 class="chart-title"><span class="sc">Local</span> minus its baseline, in points</h3>
+  <div class="hbar" id="rlvr-bars"></div>
+  <p class="chart-note" id="rlvr-note"></p>
+  <details class="tableview">
+    <summary>The differences as numbers</summary>
+    <div class="table-scroll"><table class="data" id="rlvr-table"></table></div>
+  </details>
+  <details class="tableview">
+    <summary>Table 2 in full, with the mean ± standard deviation over three seeds for all benchmarks</summary>
+    <div class="table-scroll"><table class="data data-dense" id="t2-table"></table></div>
+  </details>
+</div>

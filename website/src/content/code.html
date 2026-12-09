@@ -1,0 +1,51 @@
+<p>
+  <span class="sc">Local</span> replaces the actor loss of a PPO or GRPO pipeline and keeps its rollouts, advantage
+  estimator, optimiser and training budget, which is how the paper runs its language-model experiments. Below is a
+  minimal PyTorch version of the empirical loss in Eq. (14) and of its Top-\(K\) variant in Algorithm 2.
+</p>
+
+<div class="codebox">
+  <div class="codebar">
+    <div class="tabs" role="tablist" aria-label="Loss variant">
+      <button type="button" role="tab" id="tab-full" aria-controls="panel-full" aria-selected="true">Full action space</button>
+      <button type="button" role="tab" id="tab-topk" aria-controls="panel-topk" aria-selected="false" tabindex="-1">Top-K</button>
+    </div>
+    <button type="button" class="copy-btn" data-copy="code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="8.5" width="12" height="12"/><path d="M15.5 8.5V3.5h-12v12h5"/></svg><span>Copy</span></button>
+  </div>
+<pre class="code" id="panel-full" role="tabpanel" aria-labelledby="tab-full" tabindex="0"><code>import torch
+
+def local_loss(logits, old_logits, actions, advantages, eta=1.0):
+    """LOCAL actor loss, Eq. (14).
+
+    logits      [N, |A|]  current policy (carries the gradient)
+    old_logits  [N, |A|]  rollout policy, stored and detached
+    actions     [N]       sampled actions
+    advantages  [N]       advantage estimates, e.g. GAE or group-relative
+    """
+    delta = logits - old_logits                           # logit displacement
+    c_star = (old_logits.softmax(-1) * delta).sum(-1)     # optimal offset, Eq. (4)
+    delta_a = delta.gather(-1, actions[:, None]).squeeze(-1)
+    return 0.5 * (delta_a - c_star - eta * advantages).pow(2).mean()
+</code></pre>
+<pre class="code" id="panel-topk" role="tabpanel" aria-labelledby="tab-topk" tabindex="0" hidden><code>import torch
+
+def local_topk_loss(logits, actions, advantages,
+                    old_logit_a, topk_idx, topk_old_logits, eta=1.0):
+    """Top-K LOCAL actor loss, Algorithm 2.
+
+    Stored per token at rollout time in place of the full old distribution
+    old_logit_a      [N]     old logit of the sampled action
+    topk_idx         [N, K]  indices of the K most probable old-policy actions
+    topk_old_logits  [N, K]  their old logits
+    """
+    pi_k = topk_old_logits.softmax(-1)                    # old policy renormalised on its top K
+    delta_k = logits.gather(-1, topk_idx) - topk_old_logits
+    c_k = (pi_k * delta_k).sum(-1)                        # approximate offset c^K
+    delta_a = logits.gather(-1, actions[:, None]).squeeze(-1) - old_logit_a
+    return 0.5 * (delta_a - c_k - eta * advantages).pow(2).mean()
+</code></pre>
+</div>
+<p class="caption">
+  A sketch written for this page from the equations of the paper, separate from the code behind its experiments. Raw
+  logits and log-probabilities give the same loss, because a per-state shift cancels in \(\delta(a) - c\).
+</p>

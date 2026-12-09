@@ -1,0 +1,50 @@
+<p>
+  The paper runs RLVR with Qwen2.5-3B-Instruct in one pipeline under three offset rules and three step sizes. At
+  \(\eta = 0.1\) all three variants stay near the accuracy of the base model, while at \(\eta = 1\) and \(\eta = 10\)
+  the profiled offset is the one rule that avoids a collapse in accuracy. Later in training both alternatives have
+  markedly larger KL losses than the profiled offset, and they fail in different ways, since uniform centring shows a
+  sustained rise in entropy and response length whereas zero offset shows sharply fluctuating entropy with responses
+  that generally get shorter.
+</p>
+
+<div class="chartcard wide" id="abl-card">
+  <h3 class="chart-title">Final accuracy, improvement over the base model (%)</h3>
+  <div class="hbar" id="abl-bars"></div>
+  <p class="chart-note">The base model reaches an accuracy of 59.95%, and the profiled offset here is the Top-\(K\) offset \(c^{K}\).</p>
+  <details class="tableview">
+    <summary>These values as a table</summary>
+    <div class="table-scroll"><table class="data" id="abl-table"></table></div>
+  </details>
+</div>
+
+<figure class="fig wide">
+  <a class="fig-frame" href="static/fig/fig2-sdo-ablation.svg" target="_blank" rel="noopener" aria-label="Open the figure at full size">
+    <img src="static/fig/fig2-sdo-ablation.svg" width="1482" height="381" loading="lazy" style="min-width: 920px"
+         alt="Four panels over 280 training steps, with validation accuracy on MATH-500, policy entropy, KL loss and response length for zero offset, uniform centring and the Top-K offset at step sizes 0.1, 1 and 10.">
+  </a>
+  <figcaption>
+    <span class="fig-label">Figure 2.</span> Training diagnostics for the same runs, with validation accuracy measured
+    on a fixed 10% subset of MATH-500. Zero offset is red, uniform centring orange and the profiled offset blue, while
+    the line style marks \(\eta\). The appendix of the paper shows the same trend on Atari, for both advantage and
+    \(Q\)-value targets, and in RLHF.
+  </figcaption>
+</figure>
+
+<h3 class="sub">How large does \(K\) need to be?</h3>
+<p>
+  In RLVR with Llama-3.2-3B-Instruct, \(K = 16\) already retains about 99.6% of the old-policy probability mass, while
+  values of \(K\) beyond 64 add little coverage. All choices reach a validation mean@16 of about 0.43 to 0.45, with
+  \(K = 64\) reaching the highest final validation accuracy, and a final evaluation accuracy of about 0.57 to 0.59 that
+  does not grow consistently with \(K\). The extra peak memory grows from 0.01 GB at \(K = 16\) to 0.47 GB at
+  \(K = 256\), far below the cost of storing full old-policy logit vectors.
+</p>
+<figure class="fig wide">
+  <a class="fig-frame" href="static/fig/fig3-topk.svg" target="_blank" rel="noopener" aria-label="Open the figure at full size">
+    <img src="static/fig/fig3-topk.svg" width="1484" height="365" loading="lazy" style="min-width: 920px"
+         alt="Four panels for K of 16, 32, 64, 128 and 256, with the Top-K probability mass coverage and validation accuracy over training steps, the extra peak memory, and the final evaluation accuracy.">
+  </a>
+  <figcaption>
+    <span class="fig-label">Figure 3.</span> Probability-mass coverage of the Top-\(K\) support, validation accuracy,
+    extra peak memory and final accuracy for \(K \in \{16, 32, 64, 128, 256\}\).
+  </figcaption>
+</figure>

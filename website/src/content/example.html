@@ -1,0 +1,40 @@
+<p>
+  In Example 1 of the paper a single state has the old policy \(\pi_k^{s} = (0.8,\,0.15,\,0.05)\), the advantages
+  \(A^{\pi_k}(s,\cdot) = (0.35,\,-1.65,\,-0.65)\) and \(\eta = 1\), while the model can move the first logit alone,
+  \(z^{s} - z_k^{s} = (\alpha, 0, 0)\). Since this class cannot absorb an arbitrary offset, the rules select different
+  values of \(\alpha\), and the chart plots the Fisher residual \(\lVert r(\alpha)\rVert_{F_s}^{2}\) with a marker where
+  the objective of a rule lands on it.
+</p>
+
+<figure class="instrument wide" id="example-widget" aria-labelledby="ex-title">
+  <figcaption class="instrument-head">
+    <span id="ex-title">Fisher residual of the fit an offset rule selects</span>
+    <span class="instrument-sub">lower is better · hover over the curve to read off a value</span>
+  </figcaption>
+  <div class="ex-grid">
+    <div class="ex-plot" id="ex-plot"></div>
+    <div class="ex-side">
+      <table class="ex-table" id="ex-table">
+        <thead><tr><th scope="col">Offset rule</th><th scope="col">\(\alpha\)</th><th scope="col">Residual</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="ex-controls">
+        <label for="ex-v">State value \(V^{\pi_k}(s)\) used by AMPO</label>
+        <div class="ex-slider">
+          <input type="range" id="ex-v" min="-1" max="3" step="0.05" value="0.5">
+          <output id="ex-v-out" for="ex-v">0.50</output>
+        </div>
+        <p class="instrument-note">
+          Negative-entropy AMPO regresses toward \(z_k^{s} + \eta\,Q^{\pi_k}(s,\cdot)\) with the offset fixed at zero,
+          which makes its fit move with \(V^{\pi_k}(s)\) although that value leaves the target policy unchanged. Its fit
+          coincides with the profiled one at \(V = 7/5\) and nowhere else.
+        </p>
+      </div>
+    </div>
+  </div>
+</figure>
+<p class="caption">
+  With the settings of the paper the residuals are \(\tfrac{3}{80}\) for the profiled offset, \(\tfrac{5119}{115600}\)
+  for uniform centring and \(\tfrac{3511}{10000}\) for zero offset, while AMPO reaches
+  \(\tfrac{3}{80} + \tfrac{4}{25}\big(V^{\pi_k}(s) - \tfrac{7}{5}\big)^{2}\).
+</p>

@@ -1,0 +1,24 @@
+<p>
+  On 57 Atari games and 16 Procgen games, with convolutional actor–critics and five seeds, <span class="sc">Local</span>
+  has the highest IQM, mean and median score against PPO, ACKTR, V-MPO and MDPO. On Atari it exceeds the strongest
+  baseline of a metric by 44.0% in IQM, 90.6% in mean and 52.1% in median, while on Procgen the IQM rises from 26.00 for
+  PPO, the strongest baseline there, to 42.48.
+</p>
+
+<div class="chartcard wide" id="t1-card">
+  <div class="filters" role="radiogroup" aria-label="Aggregate metric">
+    <span class="filters-label">Aggregate</span>
+    <input type="radio" name="t1-metric" id="t1-iqm" value="iqm" checked><label for="t1-iqm">IQM</label>
+    <input type="radio" name="t1-metric" id="t1-mean" value="mean"><label for="t1-mean">Mean</label>
+    <input type="radio" name="t1-metric" id="t1-median" value="median"><label for="t1-median">Median</label>
+  </div>
+  <div class="hbar-pair">
+    <div class="hbar-panel"><h3 class="chart-title">Atari, human-normalised score</h3><div class="hbar" id="t1-atari"></div></div>
+    <div class="hbar-panel"><h3 class="chart-title">Procgen, normalised score</h3><div class="hbar" id="t1-procgen"></div></div>
+  </div>
+  <p class="chart-note" id="t1-note"></p>
+  <details class="tableview">
+    <summary>Table 1 as numbers</summary>
+    <div class="table-scroll"><table class="data" id="t1-table"></table></div>
+  </details>
+</div>

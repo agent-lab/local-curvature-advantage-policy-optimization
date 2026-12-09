@@ -1,0 +1,97 @@
+---
+// The page. Its text is in src/content/ (HTML with TeX in \( \) and \[ \], rendered at build time), the project
+// details are in src/lib/site.ts, and the numbers behind the charts are in src/lib/paper-data.js.
+import Base, { type TocItem } from '../layouts/Base.astro';
+import Hero from '../components/Hero.astro';
+import SecHead from '../components/SecHead.astro';
+import Tex from '../components/Tex.astro';
+import Icon from '../components/Icon.astro';
+import { site } from '../lib/site';
+import teaser from '../content/teaser.html?raw';
+import abstract from '../content/abstract.html?raw';
+import offset from '../content/offset.html?raw';
+import method from '../content/method.html?raw';
+import example from '../content/example.html?raw';
+import code from '../content/code.html?raw';
+import control from '../content/control.html?raw';
+import llm from '../content/llm.html?raw';
+import ablations from '../content/ablations.html?raw';
+import limits from '../content/limits.html?raw';
+
+// Paths to files in public/ are written relative (static/...) in the content and resolved against the base path here.
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+const B = (html: string) => html.replace(/(src|href)="static\//g, `$1="${base}static/`);
+
+const toc: TocItem[] = [
+  { id: 'abstract', title: 'Abstract' },
+  { id: 'offset', title: 'One free constant per state', short: 'The offset' },
+  { id: 'method', title: 'Solve for the offset, then regress', short: 'Method' },
+  { id: 'example', title: 'One state where the offset rules disagree', short: 'Worked example' },
+  { id: 'code', title: 'A drop-in actor loss', short: 'Code' },
+  { id: 'control', title: 'Discrete control' },
+  { id: 'llm', title: 'Language-model post-training', short: 'LLM post-training' },
+  { id: 'ablations', title: 'Does the offset matter in practice?', short: 'Ablations' },
+  { id: 'limits', title: 'Limitations' },
+  { id: 'bibtex', title: 'Citation' },
+];
+---
+<Base toc={toc}>
+  <Hero slot="hero" />
+
+  <div class="wide">
+    <Tex html={teaser} />
+  </div>
+
+  <section>
+    <SecHead id="abstract" title="Abstract" />
+    <Tex html={abstract} />
+  </section>
+
+  <section>
+    <SecHead id="offset" title="One free constant per state" />
+    <Tex html={B(offset)} />
+  </section>
+
+  <section>
+    <SecHead id="method" title="Solve for the offset, then regress" />
+    <Tex html={B(method)} />
+  </section>
+
+  <section>
+    <SecHead id="example" title="One state where the offset rules disagree" />
+    <Tex html={B(example)} />
+  </section>
+
+  <section>
+    <SecHead id="code" title="A drop-in actor loss" />
+    <Tex html={B(code)} />
+  </section>
+
+  <section>
+    <SecHead id="control" title="Discrete control" />
+    <Tex html={B(control)} />
+  </section>
+
+  <section>
+    <SecHead id="llm" title="Language-model post-training" />
+    <Tex html={B(llm)} />
+  </section>
+
+  <section>
+    <SecHead id="ablations" title="Does the offset matter in practice?" />
+    <Tex html={B(ablations)} />
+  </section>
+
+  <section>
+    <SecHead id="limits" title="Limitations" />
+    <Tex html={B(limits)} />
+  </section>
+
+  <section>
+    <SecHead id="bibtex" title="Citation" />
+    <div class="bibtex">
+      <button class="copy-btn" type="button" data-copy="bibtex-block"><Icon name="copy" /><span>Copy</span></button>
+      <pre id="bibtex-block">{site.bibtex}</pre>
+    </div>
+  </section>
+</Base>
