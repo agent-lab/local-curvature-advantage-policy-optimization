@@ -21,13 +21,16 @@ export const site = {
     { name: 'Mingfei Sun', affiliations: [1], url: 'https://scholar.google.com/citations?user=2Uzgp5kAAAAJ&hl=en&oi=ao' },
   ],
   affiliations: ['University of Manchester, United Kingdom', 'Delft University of Technology, Netherlands'],
-  labs: [{ name: 'AgentLab', url: 'https://agent-lab.github.io/' }],
+  labs: [
+    { name: 'AgentLab', url: 'https://agent-lab.github.io/' },
+    { name: 'Manchester Centre for AI Fundamentals', url: 'https://ai-fundamentals.github.io/' },
+    { name: 'AI Hub in Generative Models', url: 'https://www.genai.ac.uk/' },
+  ],
   arxiv: '2612.04462',
   // href: null shows the link as coming soon.
   links: [
     { label: 'Paper', note: 'PDF', href: 'https://arxiv.org/pdf/2612.04462', icon: 'paper', primary: true },
     { label: 'arXiv', note: '2612.04462', href: 'https://arxiv.org/abs/2612.04462', icon: 'external', title: 'The preprint on arXiv' },
-    { label: 'Code', note: 'soon', href: null, title: 'The code has not been released yet' },
     { label: 'BibTeX', href: '#bibtex', icon: 'quote' },
   ] as { label: string; note?: string; href: string | null; icon?: string; primary?: boolean; title?: string }[],
   code: 'https://github.com/agent-lab/local-curvature-advantage-policy-optimization',
