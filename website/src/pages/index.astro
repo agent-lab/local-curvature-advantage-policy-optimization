@@ -17,6 +17,7 @@ import control from '../content/control.html?raw';
 import llm from '../content/llm.html?raw';
 import ablations from '../content/ablations.html?raw';
 import limits from '../content/limits.html?raw';
+import acknowledgements from '../content/acknowledgements.html?raw';
 
 // Paths to files in public/ are written relative (static/...) in the content and resolved against the base path here.
 const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
@@ -33,6 +34,7 @@ const toc: TocItem[] = [
   { id: 'ablations', title: 'Does the offset matter in practice?', short: 'Ablations' },
   { id: 'limits', title: 'Limitations' },
   { id: 'bibtex', title: 'Citation' },
+  { id: 'acknowledgements', title: 'Acknowledgements' },
 ];
 ---
 <Base toc={toc}>
@@ -93,5 +95,10 @@ const toc: TocItem[] = [
       <button class="copy-btn" type="button" data-copy="bibtex-block"><Icon name="copy" /><span>Copy</span></button>
       <pre id="bibtex-block">{site.bibtex}</pre>
     </div>
+  </section>
+
+  <section>
+    <SecHead id="acknowledgements" title="Acknowledgements" />
+    <Tex html={acknowledgements} />
   </section>
 </Base>
