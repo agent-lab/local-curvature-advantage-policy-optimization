@@ -35,6 +35,7 @@ const pageUrl = Astro.site ? new URL(base, Astro.site).href : undefined;
     <meta name="citation_title" content={site.title} />
     {site.authors.map((a) => <meta name="citation_author" content={a.name} />)}
     <meta name="citation_publication_date" content="2026/12/02" />
+    <meta name="citation_conference_title" content="International Conference on Learning Representations (ICLR 2027)" />
     <meta name="citation_arxiv_id" content={site.arxiv} />
     <meta name="citation_pdf_url" content={`https://arxiv.org/pdf/${site.arxiv}`} />
     <meta name="theme-color" content="#fbfaf6" media="(prefers-color-scheme: light)" />

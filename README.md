@@ -16,10 +16,10 @@ Policy optimization should account for how parameter updates change the policy d
 ## Citation
 
 ```bibtex
-@article{huo2026local,
+@inproceedings{huo2027local,
   title   = {{LOCAL}: Local-Curvature Advantage Logit Regression for Scalable Policy Optimization},
   author  = {Huo, Yingxiao and Zhou, Yihe and Nenu, Adrian Mircea and B{\"o}hmer, Wendelin and Sun, Mingfei},
-  journal = {arXiv preprint arXiv:2612.04462},
-  year    = {2026}
+  booktitle = {International Conference on Learning Representations (ICLR)},
+  year    = {2027}
 }
 ```

@@ -30,17 +30,17 @@ export const site = {
   // href: null shows the link as coming soon.
   links: [
     { label: 'Paper', note: 'PDF', href: 'https://arxiv.org/pdf/2612.04462', icon: 'paper', primary: true },
-    { label: 'arXiv', note: '2612.04462', href: 'https://arxiv.org/abs/2612.04462', icon: 'external', title: 'The preprint on arXiv' },
+    { label: 'arXiv', note: '2612.04462', href: 'https://arxiv.org/abs/2612.04462', icon: 'external', title: 'The paper on arXiv' },
     { label: 'Markdown', href: 'static/paper/local-curvature-advantage-policy-optimization.md', icon: 'markdown', title: 'A plain-Markdown rendering of the paper, generated from its LaTeX source' },
     { label: 'BibTeX', href: '#bibtex', icon: 'quote' },
   ] as { label: string; note?: string; href: string | null; icon?: string; primary?: boolean; title?: string }[],
   code: 'https://github.com/agent-lab/local-curvature-advantage-policy-optimization',
-  bibtex: `@article{huo2026local,
+  bibtex: `@inproceedings{huo2027local,
   title   = {{LOCAL}: Local-Curvature Advantage Logit Regression
              for Scalable Policy Optimization},
   author  = {Huo, Yingxiao and Zhou, Yihe and Nenu, Adrian Mircea
              and B{\\"o}hmer, Wendelin and Sun, Mingfei},
-  journal = {arXiv preprint arXiv:2612.04462},
-  year    = {2026}
+  booktitle = {International Conference on Learning Representations (ICLR)},
+  year    = {2027}
 }`,
 };
