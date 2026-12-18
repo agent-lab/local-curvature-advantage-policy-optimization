@@ -236,6 +236,7 @@ button { font: inherit; }
 .page .wide { grid-column: wide; }
 
 .sec-head { margin: 5rem 0 1.2rem; scroll-margin-top: calc(var(--header-h) + 20px); }
+.page > section:first-child .sec-head { margin-top: 1.5rem; }
 .sec-head h2 {
   font-family: var(--serif); font-weight: 600; font-size: clamp(27px, 3.3vw, 35px); line-height: 1.14;
   letter-spacing: -0.017em; text-wrap: balance;
